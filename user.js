@@ -1,0 +1,2348 @@
+// ==UserScript==
+// @name         MCP PANEL
+// @namespace    http://tampermonkey.net/
+// @version      5.4
+// @description  Realistic MCP/FCU for GeoFS. Layout + colours switch per aircraft. 737: working C/O, N1, V NAV and CWS A/B. Tu-144 radar (РЛС) mode shows Immersive Airports ground data and multiplayer traffic. Button docks in the GeoFS bottom bar. Tu-144 КУРС selector drives the heading drum and map ring. Compatible with the GeoFS Autothrottle addon (A/T lever, SPEED and A/THR drive the addon while the autopilot is off).
+// @match        https://*.geo-fs.com/geofs.php*
+// @grant        none
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    ['geofs-mcp-container', 'geofs-mcp-tab', 'geofs-mcp-style'].forEach(id => {
+        const e = document.getElementById(id);
+        if (e) e.remove();
+    });
+
+    const $ = id => document.getElementById(id);
+    let W = 1592, H = 253;
+    let scaleMul = 1;
+
+    // ------------------------------------------------------------------ CSS
+    const style = document.createElement('style');
+    style.id = 'geofs-mcp-style';
+    style.textContent = `
+    #geofs-mcp-container{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);z-index:999999;display:none;
+        user-select:none;cursor:move;border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.85);
+        --bg:#575b5f;--border:#26282a;--txt:#f3f3f3;--disp:#f6f6f6;--face:#17181a;--k1:#a7a9ab;--k2:#5a5d60;}
+    #mcp-stage{position:absolute;left:0;top:0;box-sizing:border-box;transform-origin:0 0;
+        border:4px solid var(--border);border-radius:14px;overflow:hidden;color:var(--txt);
+        font-family:Arial,Helvetica,sans-serif;
+        background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(0,0,0,.17)),var(--bg);}
+    #mcp-stage .lab{position:absolute;transform:translate(-50%,-50%);font-weight:bold;font-size:17px;line-height:1.1;
+        text-align:center;color:var(--txt);white-space:nowrap;letter-spacing:.3px;pointer-events:none}
+    #mcp-stage .lab.sm{font-size:15px}
+    #mcp-stage .lab.xs{font-size:12px}
+    .mcp-static{position:absolute;left:0;top:0;pointer-events:none}
+
+    .mcp-static .ln{stroke:var(--txt);stroke-width:2.5;fill:none;stroke-linecap:round}
+
+    .disp{position:absolute;box-sizing:border-box;background:linear-gradient(#030303,#101010);border:3px solid #1c1c1c;
+        border-radius:5px;box-shadow:0 0 0 2px rgba(0,0,0,.45),inset 0 0 10px #000;display:flex;align-items:center;
+        justify-content:center;gap:8px;cursor:ns-resize;overflow:hidden}
+    .disp::after{content:'';position:absolute;left:0;right:0;top:0;height:45%;
+        background:linear-gradient(rgba(255,255,255,.09),rgba(255,255,255,0));pointer-events:none}
+    .disp.lcd{background:none;border:none;box-shadow:none;gap:6px}
+    .disp.lcd::after{display:none}
+    .disp.drum{gap:0;justify-content:stretch;border-width:2px;border-radius:2px}
+    .dg{width:23px;height:32px;flex:none;overflow:visible}
+    .dg .off{fill:rgba(255,255,255,.07)}
+    .dg .on{fill:var(--disp);filter:drop-shadow(0 0 2.5px var(--disp))}
+
+    .dr{display:flex;width:100%;height:100%}
+    .dr span{flex:1;display:flex;align-items:center;justify-content:center;font:bold 26px Arial,Helvetica,sans-serif;
+        color:var(--disp);border-left:1px solid #3a3a3a;border-right:1px solid #1a1a1a;position:relative;
+        background:linear-gradient(#0a0a0a,#1b1b1b 50%,#0a0a0a)}
+    .dr span::after{content:'';position:absolute;inset:0;
+        background:linear-gradient(rgba(0,0,0,.7),rgba(0,0,0,0) 32%,rgba(0,0,0,0) 68%,rgba(0,0,0,.7))}
+    /* white-paper drum (Soviet KURS / declination windows) */
+    .disp.paper{border-color:#0c0c0c;background:#d9d9d0}
+    .disp.paper::after{display:none}
+    .disp.paper .dr span{color:#111;border-left:1px solid #8d8d84;border-right:1px solid #f4f4ec;
+        background:linear-gradient(#bdbdb3,#f6f6ee 50%,#bdbdb3)}
+    .disp.paper .dr span::after{background:linear-gradient(rgba(0,0,0,.45),rgba(0,0,0,0) 30%,rgba(0,0,0,0) 70%,rgba(0,0,0,.45))}
+
+    .lcdp{position:absolute;box-sizing:border-box;background:linear-gradient(#050505,#101214);border:2px solid #1b2024;
+        border-radius:6px;box-shadow:inset 0 0 10px #000,0 0 0 2px rgba(0,0,0,.4)}
+
+    .btn{position:absolute;box-sizing:border-box;border-radius:6px;
+        background:linear-gradient(#34363a,#151618 60%,#0d0d0e);border:2px solid #050505;
+        box-shadow:inset 0 1px 1px rgba(255,255,255,.28),0 0 0 2px rgba(0,0,0,.35),0 3px 6px rgba(0,0,0,.65);cursor:pointer}
+    .btn:active{transform:translateY(2px);box-shadow:inset 0 2px 5px #000,0 0 0 2px rgba(0,0,0,.35)}
+    .btn .bt{position:absolute;top:13px;left:0;right:0;text-align:center;font-weight:bold;font-size:15px;color:#f4f4f4;
+        letter-spacing:-.3px;white-space:nowrap}
+    .btn .lamp{position:absolute;left:50%;bottom:13px;width:44px;height:12px;margin-left:-22px;border-radius:1px;
+        background-color:#173617;background-image:conic-gradient(#28522a 25%,#0d210e 0 50%,#28522a 0 75%,#0d210e 0);
+        background-size:4px 4px;box-shadow:inset 0 0 2px #000}
+    .btn.on .lamp{background-color:#2eea3c;
+        background-image:conic-gradient(#5aff62 25%,#17a824 0 50%,#5aff62 0 75%,#17a824 0);
+        box-shadow:0 0 9px 2px rgba(60,255,70,.65)}
+    /* flat (747/777 style): legend lights up */
+    .btn.flat{background:linear-gradient(#2a2b2e,#111214);border-radius:4px}
+    .btn.flat .bt{top:50%;transform:translateY(-50%);font-size:13px;letter-spacing:0;color:#e9e9e9}
+    .btn.flat .lamp{display:none}
+    .btn.flat.on .bt{color:#72ff82;text-shadow:0 0 7px #2dff45}
+    .btn.flat.on{box-shadow:inset 0 0 9px rgba(60,255,80,.38),0 0 0 2px rgba(0,0,0,.35),0 3px 6px rgba(0,0,0,.65)}
+    /* airbus FCU style: green bar on top */
+    .btn.ab{background:linear-gradient(#2c2e31,#101112);border-radius:4px}
+    .btn.ab .bt{top:60%;transform:translateY(-50%);font-size:13px;letter-spacing:0}
+    .btn.ab .lamp{top:5px;bottom:auto;width:30px;height:5px;margin-left:-15px;background:#17331a;background-image:none}
+    .btn.ab.on .lamp{background:#58ff62;box-shadow:0 0 8px 2px rgba(80,255,90,.7)}
+
+    .disp.led{background:linear-gradient(#030a04,#08140a);border-color:#16241a}
+    .disp.led .dg .on{fill:#8dff3a;filter:drop-shadow(0 0 3px #4dff00)}
+    .disp.s2{gap:4px}
+    .disp.s2 .dg{width:18px;height:27px}
+    .disp.blue{background:linear-gradient(#08122a,#0c1a3c);border:2px solid #2a3858}
+    .disp.sm{gap:3px;border-radius:3px}
+    .disp.sm .dg{width:11px;height:16px}
+    .disp.dsm .dr span{font-size:16px}
+    .dr span.dot{flex:.35}
+
+    .btn.cc{border-radius:3px}
+    .btn.cc .bt{font-size:10px;line-height:1.05;white-space:normal;padding:0 1px}
+    .btn.cc.flat.on .bt{color:#ffb340;text-shadow:0 0 6px #ff9a00}
+    .btn.sm .bt{font-size:10px}
+    .tsw{position:absolute;box-sizing:border-box;border:2px solid #8b8e92;border-radius:3px;overflow:hidden;cursor:pointer;
+        background:linear-gradient(90deg,#1b1c1e,#2a2b2e,#1b1c1e)}
+    .tsw .lv{position:absolute;left:3px;right:3px;height:46%;top:50%;border-radius:2px;transition:top .12s;
+        background:linear-gradient(#ececec,#9a9c9e)}
+    .tsw.on .lv,.tsw.fd .lv{top:4px}
+    .tsw.fd.off .lv{top:50%}
+    .tsw.on::after{content:'';position:absolute;left:0;right:0;bottom:3px;height:4px;background:#5dff6a;box-shadow:0 0 6px #5dff6a}
+
+    .afs{position:absolute;box-sizing:border-box;border-radius:3px;cursor:pointer;border:2px solid #555;
+        background:linear-gradient(#f4f1e6,#bfb9a6);box-shadow:0 2px 4px rgba(0,0,0,.6)}
+    .afs.on{background:linear-gradient(#c4ffca,#46d058);box-shadow:0 0 8px rgba(60,255,80,.6)}
+    .afbox{position:absolute;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-weight:bold;
+        font-size:14px;color:#fff;letter-spacing:.5px;background:linear-gradient(#17181a,#0c0c0d);border:2px solid #6b6e72;border-radius:3px}
+    .rbtn{position:absolute;box-sizing:border-box;border-radius:50%;
+        background:radial-gradient(circle at 50% 40%,#2c2c2e,#050505 70%);border:3px solid #8b8d90;
+        box-shadow:inset 0 0 6px #000,0 0 0 2px rgba(0,0,0,.4);cursor:pointer}
+    .rbtn:active{transform:translateY(1px);background:#000}
+
+    .knob{position:absolute;cursor:pointer;touch-action:none}
+    .knob svg{width:100%;height:100%;overflow:visible;display:block}
+    .rot{transform-origin:50px 50px;transition:transform .08s ease-out}
+
+    .vsw{position:absolute;box-sizing:border-box;border-radius:28px;background:#0c0c0d;border:3px solid #2a2a2c;
+        box-shadow:inset 0 0 8px #000,0 0 0 2px rgba(0,0,0,.4);cursor:ns-resize;display:flex;align-items:center;justify-content:center}
+    .vsw .wh{position:relative;border-radius:9px;overflow:hidden;
+        background:repeating-linear-gradient(to bottom,#f6f6f3 0 4px,#b4b4af 4px 7px);box-shadow:0 0 4px #000}
+    .vsw .wh::after{content:'';position:absolute;inset:0;
+        background:linear-gradient(to bottom,rgba(0,0,0,.62),rgba(0,0,0,0) 28%,rgba(0,0,0,0) 72%,rgba(0,0,0,.62)),
+                   linear-gradient(to right,rgba(0,0,0,.25),rgba(255,255,255,.12) 50%,rgba(0,0,0,.25))}
+
+    .fdsw{position:absolute;box-sizing:border-box;border:2px solid var(--txt);border-radius:4px;background:#1a1a1b;cursor:pointer}
+    .fdsw .lv{position:absolute;left:3px;right:3px;top:2px;height:20px;border-radius:3px;transition:top .1s;
+        background:linear-gradient(90deg,#8e9092,#ececec,#85878a)}
+    .fdsw.off .lv{top:21px}
+    .rsw{position:absolute;box-sizing:border-box;border:2px solid var(--txt);border-radius:50%;cursor:pointer;
+        background:radial-gradient(#2a2b2e,#0c0c0d)}
+    .rsw .lv{position:absolute;left:14px;top:5px;width:10px;height:22px;border-radius:5px;transform-origin:50% 100%;
+        transform:rotate(-28deg);transition:transform .12s;background:linear-gradient(90deg,#8c8f93,#ececec,#8c8f93)}
+    .rsw.off .lv{transform:rotate(28deg)}
+
+    .atsw{position:absolute;cursor:pointer}
+    .atsw svg{width:100%;height:100%;display:block;overflow:visible}
+    #at-lever{transform-origin:45px 45px}
+    #at-led{position:absolute;box-sizing:border-box;border-radius:3px;background:#17351a;border:1px solid #0a1a0c;
+        box-shadow:inset 0 1px 2px #000}
+    #at-led.on{background:#52ff44;box-shadow:0 0 9px 2px rgba(80,255,70,.7)}
+
+    .ma{position:absolute;box-sizing:border-box;border-radius:50%;background:radial-gradient(circle at 40% 35%,#1d3a1d,#071007);
+        border:2px solid #0a0a0a;color:#2c8a2c;font-weight:bold;font-size:13px;display:flex;align-items:center;
+        justify-content:center;box-shadow:inset 0 0 4px #000}
+    .ma.on{background:radial-gradient(circle at 40% 35%,#3dff3d,#128c12);color:#031a03;box-shadow:0 0 10px 2px rgba(60,255,60,.6)}
+
+    .disengage{position:absolute;box-sizing:border-box;border:3px solid var(--txt);border-radius:10px 10px 0 0;cursor:pointer}
+    .disengage .bar{position:absolute;left:6px;right:6px;top:10px;bottom:-4px;border-radius:4px 4px 0 0;
+        background:linear-gradient(#bfc2bf,#8d908d);box-shadow:inset 0 2px 3px rgba(255,255,255,.5),inset 0 -3px 6px rgba(0,0,0,.35)}
+    .disengage.press .bar{filter:brightness(.85)}
+    .disengage .tt{position:absolute;left:50%;top:-12px;transform:translateX(-50%);padding:0 8px;font-weight:bold;
+        font-size:16px;color:var(--txt);background:var(--bg);white-space:nowrap}
+    .disengage.alert .bar{background:linear-gradient(#ff9a8f,#d9382b)}
+    .disengage.plain{border:none;border-radius:0}
+    .disengage.plain .tt{top:-24px;background:none;padding:0;font-size:15px}
+    .disengage.plain .bar{left:0;right:0;top:0;border-radius:2px 2px 0 0;background:linear-gradient(#f6f0de,#cdc5ae)}
+    .disengage.plain.alert .bar{background:linear-gradient(#ff9a8f,#d9382b)}
+
+    /* round lamp buttons (AN-124/225 + Tu-144 panels) */
+    .rl{position:absolute;border-radius:50%;box-sizing:border-box;border:3px solid #050505;cursor:pointer;
+        background:radial-gradient(circle at 40% 35%,var(--c1),var(--c2));filter:brightness(.5);
+        box-shadow:inset 0 0 6px #000,0 0 0 2px rgba(0,0,0,.4)}
+    .rl.on{filter:none;box-shadow:inset 0 0 4px rgba(255,255,255,.4),0 0 12px 3px var(--c1)}
+    .rl:active{transform:translateY(1px)}
+
+    /* Tu-144 round map indicator */
+    .scope{position:absolute;border-radius:50%;cursor:pointer}
+    .scope svg{display:block}
+    .scope .face{fill:url(#glassOff);stroke:#050505;stroke-width:2}
+    .scope .offglare{opacity:.55;transition:opacity .2s;pointer-events:none}
+    .scope.on .offglare{opacity:0}
+    .scope .glow{fill:none;pointer-events:none}
+    .scope.on .face{fill:url(#paperGlow)}
+    .scope.radar .face{fill:#07140b}
+    .scope .trk{stroke:#101010}
+    .scope.radar .trk{stroke:#bff5c8}
+    .scope .trkt{fill:#222}
+    .scope.radar .trkt{fill:#bff5c8}
+    .scope .pmap{opacity:0;transition:opacity .2s}
+    .scope.on .pmap{opacity:1}
+    .scope.radar .pmap{opacity:0}
+    .scope .map{opacity:0;transition:opacity .2s}
+    .scope.on .map{opacity:1}
+    /* radar mode */
+    .scope .rdr{opacity:0;transition:opacity .2s;pointer-events:none}
+    .scope.radar .rdr{opacity:1}
+    .scope.radar .map{opacity:0}
+    /* КУРС drum: the last digit sits in its own window */
+    .disp.split .dr span:last-child{margin-left:5px;border-left:2px solid #050505;
+        background:linear-gradient(#cfc7a0,#fbf4cc 50%,#cfc7a0)}
+    .scope.on .glow{fill:url(#scopeGlow)}
+    #scope-ring{transition:transform .25s linear}
+
+    /* Tu-144 extras: amber annunciators, toggles, rotary selectors */
+    .ann{position:absolute;box-sizing:border-box;border-radius:3px;border:2px solid #0a0a0a;cursor:pointer;
+        display:flex;align-items:center;justify-content:center;text-align:center;font:bold 11px/1.05 Arial,Helvetica,sans-serif;
+        color:#6b3000;background:linear-gradient(#b05a1c,#7c3b10);
+        box-shadow:inset 0 0 6px rgba(0,0,0,.6),0 0 0 2px rgba(0,0,0,.4)}
+    .ann.on{color:#2a1000;background:linear-gradient(#ffc650,#ff8a1a);
+        box-shadow:inset 0 0 6px rgba(255,255,255,.5),0 0 12px 2px rgba(255,150,30,.7),0 0 0 2px rgba(0,0,0,.4)}
+    .tgl{position:absolute;cursor:pointer}
+    .tgl .nut{position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;z-index:2;
+        background:radial-gradient(circle at 40% 35%,#9a9da0,#2a2b2d);border:2px solid #0a0a0a}
+    .tgl .lv2{position:absolute;left:50%;top:50%;width:10px;height:36px;margin:-36px 0 0 -5px;border-radius:5px;
+        transform-origin:50% 100%;transform:rotate(-12deg);transition:transform .22s cubic-bezier(.4,0,.2,1);
+        background:linear-gradient(90deg,#8c8f93,#f2f2f2,#8c8f93);box-shadow:0 1px 3px #000}
+    .tgl .lv2::after{content:'';position:absolute;left:-2px;right:-2px;top:-3px;height:10px;border-radius:5px;
+        background:radial-gradient(circle at 40% 35%,#fff,#aeb2b6);box-shadow:0 1px 2px #000}
+    .tgl.up .lv2{transform:rotate(168deg)}
+    .tgl.blue .lv2{background:linear-gradient(90deg,#4a74c9,#b0c8ff,#4a74c9)}
+    .tgl.h .lv2{width:54px;height:9px;margin:-4.5px 0 0 0;transform-origin:0 50%;transform:rotate(9deg);
+        background:linear-gradient(180deg,#8c8f93,#f2f2f2,#8c8f93)}
+    .tgl.h .lv2::after{left:auto;right:-3px;top:-2px;bottom:auto;width:11px;height:13px}
+    .tgl.h.up .lv2{transform:rotate(171deg)}
+    .btn.free.on .bt{color:#ffb340}
+    .btn.flat.free.on{box-shadow:inset 0 0 10px rgba(255,40,70,.55),0 0 0 2px rgba(0,0,0,.35)}
+
+    .disp.dec{border-color:#16171a;background:#cbb9a2}
+    .disp.dec::after{display:none}
+    .disp.dec .dr span{color:#2a1a10;border-left:1px solid #8f7e68;border-right:1px solid #f1e6d4;
+        background:linear-gradient(#b3a28a,#f0e4d0 50%,#b3a28a)}
+    .disp.dec .dr span::after{background:linear-gradient(rgba(0,0,0,.4),rgba(0,0,0,0) 30%,rgba(0,0,0,0) 70%,rgba(0,0,0,.4))}
+    .lcap{position:absolute;border-radius:50%;cursor:pointer;box-sizing:border-box;border:3px solid #26282a;
+        background:radial-gradient(circle at 40% 35%,#ff7656,#a3170b 55%,#4a0703);filter:brightness(.7);
+        box-shadow:0 0 0 2px #6b4a2a,inset 0 0 6px #000}
+    .lcap::after{content:'';position:absolute;left:0;right:0;top:0;bottom:0;border-radius:50%;
+        background:repeating-conic-gradient(rgba(0,0,0,.35) 0 7deg,rgba(0,0,0,0) 7deg 15deg)}
+    .lcap.on{filter:none;box-shadow:0 0 0 2px #6b4a2a,0 0 14px 4px rgba(255,70,40,.75)}
+    .tgl:not(.h) .nut{width:30px;height:30px;margin:-15px 0 0 -15px;border:none;
+        clip-path:polygon(25% 4%,75% 4%,100% 50%,75% 96%,25% 96%,0 50%);
+        background:radial-gradient(circle at 40% 35%,#e3c46a,#8a6a24 60%,#4d3a12)}
+    .tgl:not(.h) .lv2{height:30px;margin-top:-30px;width:8px;margin-left:-4px}
+    .sw{position:absolute;border-radius:10px;cursor:ns-resize;overflow:hidden;background:#0a0a0b;border:2px solid #000;
+        box-shadow:0 2px 6px #000,inset 0 0 6px #000;touch-action:none}
+    .sw .rib{position:absolute;left:0;right:0;top:0;bottom:0;display:block;
+        background:repeating-linear-gradient(to bottom,#585b60 0 3px,#17181a 3px 7px);transition:background-position .12s}
+    .sw::after{content:'';position:absolute;left:0;right:0;top:0;bottom:0;pointer-events:none;
+        background:linear-gradient(to bottom,rgba(0,0,0,.9),rgba(0,0,0,0) 36%,rgba(0,0,0,0) 64%,rgba(0,0,0,.9)),
+                   linear-gradient(to right,rgba(0,0,0,.5),rgba(255,255,255,.10) 50%,rgba(0,0,0,.5))}
+    .sw .emb{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;z-index:2;display:block;
+        background:radial-gradient(circle at 40% 35%,#1d1e20,#050505);border:3px solid #eee;box-sizing:border-box;
+        color:#eee;font:bold 14px/19px Arial;text-align:center;font-style:normal}
+    .ipo{position:absolute;cursor:pointer}
+    .ipo svg{width:100%;height:100%;display:block;overflow:visible}
+    .ipo:active{filter:brightness(.85)}
+    .rk{position:absolute;border-radius:50%;cursor:pointer;touch-action:none;
+        background:radial-gradient(circle at 40% 35%,#52555a,#0b0b0c 72%);border:2px solid #000;box-shadow:0 2px 5px #000,inset 0 0 4px rgba(255,255,255,.12)}
+    .rk:hover{filter:brightness(1.3)}
+    .rk svg{width:100%;height:100%;display:block;overflow:visible;pointer-events:none}
+    .rlsunit .scr{fill:#a9b5b9}
+    .rlsunit.on .scr{fill:#06130a}
+    .rlsunit .fx{opacity:0;transition:opacity .25s}
+    .rlsunit.on .fx{opacity:1}
+    .rlsunit .rb{position:absolute;box-sizing:border-box;border:2px solid #050505;border-radius:3px;cursor:pointer;
+        background:linear-gradient(#232425,#0d0d0e);color:#e6e6e0;font:bold 20px Arial;display:flex;align-items:center;
+        justify-content:center;box-shadow:inset 0 1px 1px rgba(255,255,255,.2)}
+    .rlsunit .rb.act{color:#7dff8f;text-shadow:0 0 8px #2dff45}
+    .rbtn.on{border-color:#5dff6a;box-shadow:inset 0 0 6px #000,0 0 7px #5dff6a}
+    .inop{opacity:.42;filter:saturate(.3) brightness(.8);cursor:not-allowed}
+    .inop:active{transform:none}
+    .mcp-toggle-tab{--bg:#575b5f;--border:#26282a;--txt:#f3f3f3;
+        background:var(--border);color:var(--txt);border:1px solid var(--bg);padding:0 14px;margin:0 3px;
+        border-radius:4px;cursor:pointer;font-family:monospace;font-weight:bold;font-size:12px;
+        height:30px;line-height:28px;min-width:0;text-transform:none;vertical-align:middle;transition:background .4s,border-color .4s}
+    .mcp-toggle-tab.floating{position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:999998;
+        height:auto;line-height:normal;padding:6px 20px;border-radius:6px 6px 0 0;border-bottom:none;margin:0}
+    `;
+    document.head.appendChild(style);
+
+    // ------------------------------------------------------- 7-segment digits
+    const SEGS = {
+        a: 'M3.5,1.5 L5.5,0 L14.5,0 L16.5,1.5 L14.5,3 L5.5,3Z',
+        g: 'M3.5,16.5 L5.5,15 L14.5,15 L16.5,16.5 L14.5,18 L5.5,18Z',
+        d: 'M3.5,31.5 L5.5,30 L14.5,30 L16.5,31.5 L14.5,33 L5.5,33Z',
+        f: 'M1.5,2.5 L3,4 L3,13.5 L1.5,15 L0,13.5 L0,4Z',
+        b: 'M18.5,2.5 L20,4 L20,13.5 L18.5,15 L17,13.5 L17,4Z',
+        e: 'M1.5,18 L3,19.5 L3,29 L1.5,30.5 L0,29 L0,19.5Z',
+        c: 'M18.5,18 L20,19.5 L20,29 L18.5,30.5 L17,29 L17,19.5Z'
+    };
+    const MAP = { '0': 'abcdef', '1': 'bc', '2': 'abdeg', '3': 'abcdg', '4': 'bcfg', '5': 'acdfg', '6': 'acdefg',
+                  '7': 'abc', '8': 'abcdefg', '9': 'abcdfg', '-': 'g', ' ': '' };
+
+    function digit(ch) {
+        if (ch === '.') return '<svg class="dg" style="width:9px" viewBox="0 0 9 33"><circle class="on" cx="4.5" cy="30" r="2.6"/></svg>';
+        let inner;
+        if (ch === '+') {
+            inner = Object.keys(SEGS).map(k => `<path class="off" d="${SEGS[k]}"/>`).join('') +
+                '<rect class="on" x="8.5" y="9" width="3" height="15"/><rect class="on" x="4" y="15" width="12" height="3"/>';
+        } else {
+            const lit = MAP[ch] || '';
+            inner = Object.keys(SEGS).map(k => `<path class="${lit.includes(k) ? 'on' : 'off'}" d="${SEGS[k]}"/>`).join('');
+        }
+        return `<svg class="dg" viewBox="0 0 22 33"><g transform="translate(3,0) skewX(-6)">${inner}</g></svg>`;
+    }
+
+    // ------------------------------------------------------- builders/helpers
+    const ctr = (cx, cy, w, h) => `left:${cx - w / 2}px;top:${cy - h / 2}px;width:${w}px;height:${h}px;`;
+    const lab = (t, x, y, cls = '') => `<div class="lab ${cls}" style="left:${x}px;top:${y}px">${t}</div>`;
+    const btn = (id, label, cx, cy, w = 66, h = 66, cls = '') =>
+        `<div class="btn ${cls}" id="${id}" style="${ctr(cx, cy, w, h)}"><span class="bt">${label}</span><i class="lamp"></i></div>`;
+    const disp = (id, cx, cy, w, h, cls = '') => `<div class="disp ${cls}" id="${id}" style="${ctr(cx, cy, w, h)}"></div>`;
+    const knob = (id, cx, cy, d, svg) => `<div class="knob" id="${id}" style="${ctr(cx, cy, d, d)}">${svg}</div>`;
+    const rbtn = (id, cx, cy, d = 44) => `<div class="rbtn" id="${id}" style="${ctr(cx, cy, d, d)}"></div>`;
+    const vsw = (cx, cy, w, h) =>
+        `<div class="vsw" id="wrap-vs" style="${ctr(cx, cy, w, h)}"><div class="wh" id="vs-wheel" style="width:${w - 16}px;height:${h - 18}px"></div></div>`;
+
+    const arc = (cx, cy, r, a0, a1) => {
+        const p = a => [cx + r * Math.sin(a * Math.PI / 180), cy - r * Math.cos(a * Math.PI / 180)];
+        const [x0, y0] = p(a0), [x1, y1] = p(a1);
+        return `<path class="ln" d="M${x0.toFixed(1)},${y0.toFixed(1)} A${r},${r} 0 0 ${a1 > a0 ? 1 : 0} ${x1.toFixed(1)},${y1.toFixed(1)}"/>`;
+    };
+    const ticks = (cx, cy, angles, r0, r1) => angles.map(a => {
+        const s = Math.sin(a * Math.PI / 180), c = Math.cos(a * Math.PI / 180);
+        return `<path class="ln" d="M${(cx + r0 * s).toFixed(1)},${(cy - r0 * c).toFixed(1)} L${(cx + r1 * s).toFixed(1)},${(cy - r1 * c).toFixed(1)}"/>`;
+    }).join('');
+    const screw = (x, y, r = 12) =>
+        `<g transform="translate(${x},${y}) rotate(${(x * 7 + y * 3) % 90})"><circle r="${r}" fill="url(#scr)" stroke="#262626" stroke-width="1.5"/>` +
+        `<rect x="${-r * .65}" y="-1.6" width="${r * 1.3}" height="3.2" fill="#2b2b2b"/>` +
+        `<rect x="-1.6" y="${-r * .65}" width="3.2" height="${r * 1.3}" fill="#2b2b2b"/></g>`;
+    const plus = (x, y) => `<path class="ln" style="stroke-width:2;opacity:.55" d="M${x - 6},${y} H${x + 6} M${x},${y - 6} V${y + 6}"/>`;
+    const svgWrap = (w, h, inner) =>
+        `<svg class="mcp-static" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><radialGradient id="scr" cx="35%" cy="30%" r="80%">` +
+        `<stop offset="0" stop-color="#d8d8d8"/><stop offset="1" stop-color="#6e6e70"/></radialGradient></defs>${inner}</svg>`;
+
+    // ---- knob artwork (viewBox 100x100, drawn from scratch)
+    let lobes = '';
+    for (let i = 0; i < 8; i++) {
+        const a = i * 45 * Math.PI / 180;
+        lobes += `<circle cx="${(50 + 30 * Math.sin(a)).toFixed(1)}" cy="${(50 - 30 * Math.cos(a)).toFixed(1)}" r="10" fill="url(#gSp)" stroke="#3a3a3c" stroke-width=".9"/>`;
+    }
+    const svgSpeed = `<svg viewBox="0 0 100 100"><defs>
+        <radialGradient id="gSp" cx="38%" cy="32%" r="75%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient></defs>
+        <circle cx="50" cy="50" r="47" fill="#1b1b1d" stroke="#dcdcdc" stroke-width="3"/>
+        <g id="dial-ias" class="rot">${lobes}<circle cx="50" cy="50" r="27" fill="url(#gSp)" stroke="#3a3a3c" stroke-width=".9"/></g>
+        <circle cx="42" cy="40" r="14" fill="#fff" opacity=".10"/></svg>`;
+
+    const crsKnurl = (() => { let s = ''; for (let a = 0; a < 360; a += 12) s += `<line x1="50" y1="3" x2="50" y2="9" transform="rotate(${a} 50 50)"/>`; return s; })();
+
+    const svgCourse = id => `<svg viewBox="0 0 100 100"><defs>
+        <radialGradient id="gCr${id}" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="#dcdcdc"/><stop offset="1" stop-color="#6c6e70"/></radialGradient></defs>
+        <g id="dial-${id}" class="rot"><circle cx="50" cy="50" r="47" fill="#8e9092" stroke="#4b4d4f" stroke-width="2"/>
+        <g stroke="#505254" stroke-width="1.6">${crsKnurl}</g>
+        <circle cx="50" cy="50" r="38" fill="url(#gCr${id})" stroke="#55575a" stroke-width="1.2"/>
+        <rect x="22" y="46.5" width="56" height="7" rx="3.5" fill="#e6a02a"/><rect x="46.5" y="22" width="7" height="56" rx="3.5" fill="#e6a02a"/>
+        <rect x="22" y="46.5" width="56" height="3" rx="1.5" fill="#fff" opacity=".25"/></g></svg>`;
+
+    // heading knob with bank-limit pointer. sel=true -> dark cap with SEL (747/777)
+    const svgHdg = sel => `<svg viewBox="0 0 100 100"><defs>
+        <radialGradient id="gBk" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="#a9abad"/><stop offset="1" stop-color="#4a4c4f"/></radialGradient>
+        <radialGradient id="gHd" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="${sel ? '#3d4045' : '#c2c4c6'}"/><stop offset="1" stop-color="${sel ? '#101113' : '#5d5f62'}"/></radialGradient></defs>
+        <g id="dial-bank" class="rot"><circle cx="50" cy="50" r="45" fill="url(#gBk)" stroke="#2c2d2f" stroke-width="2"/>
+        <line x1="50" y1="52" x2="50" y2="4" stroke="#fff" stroke-width="7" stroke-linecap="round"/></g>
+        <g id="dial-hdg" class="rot"><circle cx="50" cy="50" r="${sel ? 27 : 23}" fill="url(#gHd)" stroke="${sel ? '#8b8d90' : '#2c2d2f'}" stroke-width="1.5"/>
+        ${sel ? '' : '<line x1="50" y1="50" x2="50" y2="32" stroke="#222" stroke-width="3" stroke-linecap="round"/>'}</g>
+        ${sel ? '<text x="50" y="57" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="19" fill="#f4f4f4">SEL</text>' : ''}</svg>`;
+
+    const altKnurl = (() => { let s = ''; for (let a = 0; a < 360; a += 10) s += `<line x1="50" y1="4" x2="50" y2="10" transform="rotate(${a} 50 50)"/>`; return s; })();
+    const svgAlt = `<svg viewBox="0 0 100 100"><defs>
+        <radialGradient id="gAl" cx="38%" cy="30%" r="80%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient></defs>
+        <g id="dial-alt" class="rot"><circle cx="50" cy="50" r="47" fill="url(#gAl)" stroke="#2a2b2d" stroke-width="2"/>
+        <g stroke="#2a2b2d" stroke-width="1.4" opacity=".8">${altKnurl}</g>
+        <circle cx="50" cy="50" r="36" fill="none" stroke="#fff" stroke-width="1" opacity=".18"/>
+        <rect x="47" y="12" width="6" height="14" rx="3" fill="#202022"/></g></svg>`;
+
+    // airbus FCU knobs
+    const fcuKnurl = (() => { let s = ''; for (let a = 0; a < 360; a += 15) s += `<line x1="50" y1="10" x2="50" y2="17" transform="rotate(${a} 50 50)"/>`; return s; })();
+    const svgRound = (id, dark, tri) => `<svg viewBox="0 0 100 100"><defs>
+        <radialGradient id="gR${id}" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="${dark ? '#4a4e54' : '#e3e6ea'}"/><stop offset="1" stop-color="${dark ? '#16181a' : '#80878f'}"/></radialGradient></defs>
+        <circle cx="50" cy="50" r="47" fill="#101214" stroke="#6b7178" stroke-width="2"/>
+        <g id="dial-${id}" class="rot"><circle cx="50" cy="50" r="40" fill="url(#gR${id})" stroke="#2a2d31" stroke-width="1.5"/>
+        <g stroke="rgba(0,0,0,.35)" stroke-width="1.5">${fcuKnurl}</g>
+        ${tri ? '<path d="M37,42 H63 L50,65Z" fill="none" stroke="#5a6bb8" stroke-width="3" stroke-linejoin="round"/>' : ''}
+        <circle cx="50" cy="50" r="29" fill="none" stroke="rgba(255,255,255,.25)" stroke-width="1"/>
+        <rect x="48" y="12" width="4" height="9" rx="2" fill="${dark ? '#d8dce0' : '#222'}"/></g></svg>`;
+
+    const svgAT = grey => `<svg viewBox="0 0 90 90"><defs>
+        <linearGradient id="gLv" x1="0" x2="1"><stop offset="0" stop-color="${grey ? '#76797d' : '#8d1414'}"/><stop offset=".5" stop-color="${grey ? '#eeeeee' : '#ff4a3d'}"/><stop offset="1" stop-color="${grey ? '#76797d' : '#8d1414'}"/></linearGradient></defs>
+        <circle cx="45" cy="45" r="41" fill="#1b1b1c" stroke="var(--txt)" stroke-width="${grey ? 0 : 3.5}"/>
+        <circle cx="45" cy="45" r="25" fill="#3b3c3e" stroke="#0c0c0c" stroke-width="2"/>
+        <g id="at-lever"><rect x="39.5" y="2" width="11" height="44" rx="5.5" fill="url(#gLv)" stroke="#2a0606" stroke-width="1"/>
+        <rect x="39.5" y="2" width="11" height="10" rx="5" fill="#f1f1f1"/></g>
+        <circle cx="45" cy="45" r="9" fill="#9a9c9e" stroke="#222" stroke-width="1.5"/></svg>`;
+
+    // ===================================================== LAYOUT: 737 style
+    function build737() {
+        const st = svgWrap(1592, 253, `
+            ${screw(24, 24)}${screw(1568, 24)}${screw(24, 229)}${screw(1568, 229)}
+            ${plus(20, 96)}${plus(316, 104)}${plus(1080, 154)}${plus(1574, 96)}
+            ${arc(97, 125, 50, -72, -38)}${arc(97, 125, 50, 38, 72)}
+            ${arc(1510, 127, 50, -72, -38)}${arc(1510, 127, 50, 38, 72)}
+            ${arc(888, 125, 48, -70, -36)}${arc(888, 125, 48, 36, 70)}
+            <path class="ln" d="M428,112 V86 M428,86 H400 V106"/>
+            <path class="ln" d="M404,176 L356,194 M452,176 L500,194"/>
+            ${ticks(650, 128, [-55, -27.5, 0, 27.5, 55], 39, 51)}
+            <path class="ln" d="M1052,213 H1102"/>
+            <path class="ln" d="M1176,134 V198 M1170,142 L1176,134 L1182,142 M1170,190 L1176,198 L1182,190"/>
+            <path class="ln" d="M1248,30 V20 Q1248,17 1251,17 H1278 M1378,17 H1405 Q1408,17 1408,20 V30"/>
+            <circle cx="1065" cy="101" r="11" fill="#0d0d0e" opacity=".55" stroke="var(--border)" stroke-width="1.5"/>`);
+        const labels = [
+            lab('COURSE', 130, 14), lab('IAS/MACH', 385, 14), lab('HEADING', 650, 14), lab('ALTITUDE', 915, 14),
+            lab('VERT SPEED', 1125, 14), lab('COURSE', 1475, 14),
+            lab('A/T<br>ARM', 240, 26, 'sm'), lab('OFF', 238, 142, 'sm'),
+            lab('C/O', 352, 90, 'sm'), lab('SPD<br>INTV', 549, 143, 'sm'), lab('ALT<br>INTV', 1033, 143, 'sm'),
+            lab('10', 604, 90, 'sm'), lab('30', 718, 90, 'sm'),
+            lab('DN', 1176, 118, 'sm'), lab('UP', 1176, 214, 'sm'),
+            lab('A/P ENGAGE', 1328, 17, 'sm'), lab('A', 1262, 26, 'sm'), lab('B', 1394, 26, 'sm'),
+            lab('F/D', 172, 150, 'sm'), lab('ON', 172, 166, 'sm'), lab('OFF', 172, 234, 'sm'),
+            lab('F/D', 1437, 150, 'sm'), lab('ON', 1437, 166, 'sm'), lab('OFF', 1437, 234, 'sm')
+        ].join('');
+        return `${st}${labels}
+        ${disp('disp-crsL', 130, 50, 106, 44)}
+        ${knob('wrap-crsL', 97, 125, 80, svgCourse('crsL'))}
+        <div class="ma" id="ma-L" style="${ctr(169, 103, 24, 24)}">MA</div>
+        <div class="fdsw" id="fd-L" style="${ctr(172, 200, 32, 46)}"><i class="lv"></i></div>
+        <div id="at-led" style="${ctr(240, 47, 26, 8)}"></div>
+        <div class="atsw" id="atsw" style="${ctr(238, 96, 88, 88)}">${svgAT(false)}</div>
+        ${disp('disp-ias', 386, 49, 182, 44)}
+        ${rbtn('btn-co', 352, 128)}${rbtn('btn-spdintv', 497, 128)}
+        ${knob('wrap-ias', 428, 152, 88, svgSpeed)}
+        ${btn('btn-n1', 'N1', 234, 203, 70, 66)}${btn('btn-speed', 'SPEED', 312, 203, 70, 66)}
+        ${btn('btn-lvlchg', 'LVL CHG', 542, 203, 70, 66)}${btn('btn-vnav', 'V NAV', 541, 41, 68, 66)}
+        ${disp('disp-hdg', 655, 48, 112, 44)}
+        ${knob('wrap-hdg', 650, 128, 66, svgHdg(false))}
+        ${btn('btn-hdgsel', 'HDG SEL', 655, 203, 70, 66)}
+        ${btn('btn-lnav', 'L NAV', 765, 42, 66, 64)}${btn('btn-vorloc', 'VOR LOC', 765, 125, 66, 64)}${btn('btn-app', 'APP', 765, 202, 66, 64)}
+        ${disp('disp-alt', 914, 48, 186, 44)}
+        ${knob('wrap-alt', 888, 125, 74, svgAlt)}
+        ${rbtn('btn-altintv', 990, 128)}
+        ${btn('btn-althld', 'ALT HLD', 888, 203, 70, 66)}${btn('btn-vs', 'V/S', 1004, 203, 66, 66)}
+        ${disp('disp-vs', 1122, 49, 168, 44)}
+        ${vsw(1130, 168, 60, 110)}
+        ${btn('btn-cmda', 'CMD', 1281, 65, 62, 60)}${btn('btn-cmdb', 'CMD', 1366, 65, 62, 60)}
+        ${btn('btn-cwsa', 'CWS', 1281, 141, 62, 60)}${btn('btn-cwsb', 'CWS', 1366, 141, 62, 60)}
+        <div class="disengage" id="btn-disengage" style="left:1208px;top:196px;width:214px;height:70px"><span class="tt">DISENGAGE</span><div class="bar"></div></div>
+        ${disp('disp-crsR', 1487, 50, 106, 44)}
+        ${knob('wrap-crsR', 1510, 127, 80, svgCourse('crsR'))}
+        <div class="ma" id="ma-R" style="${ctr(1436, 103, 24, 24)}">MA</div>
+        <div class="fdsw" id="fd-R" style="${ctr(1438, 200, 32, 46)}"><i class="lv"></i></div>`;
+    }
+
+    // ============================ LAYOUT: 747 / 757 / 767 / 777 / 787 style
+    function build747() {
+        const st = svgWrap(1480, 266, `
+            ${ticks(492, 122, [-90, -60, -30, 0, 30, 60], 43, 54)}
+            <path class="ln" d="M248,132 V70 M205,104 L238,72"/>
+            <path class="ln" d="M203,192 L170,198 M293,190 L334,197 M290,160 L334,120"/>
+            <path class="ln" d="M938,70 V82 M697,70 V94"/>
+            <path class="ln" d="M672,102 V94 H722 V102 M672,238 V246 H722 V238"/>
+            <path class="ln" d="M645,154 V130 M639,138 L645,130 L651,138 M645,178 V202 M639,194 L645,202 L651,194 M639,166 H651"/>
+            <path class="ln" d="M724,184 H748"/>
+            <path class="ln" d="M1143,34 V22 H1205 M1305,22 H1368 V34"/>`);
+        const labels = [
+            lab('IAS/MACH', 250, 13, 'sm'), lab('HDG', 490, 13, 'sm'), lab('VERT SPD', 697, 13, 'sm'), lab('ALT', 930, 13, 'sm'),
+            lab('A/T ARM', 138, 13, 'sm'), lab('OFF', 128, 84, 'sm'), lab('SEL', 207, 92, 'sm'),
+            lab('5', 432, 92, 'sm'), lab('25', 555, 92, 'sm'), lab('AUTO', 428, 126, 'sm'), lab('BANK<br>LIMIT', 558, 126, 'xs'),
+            lab('DN', 645, 114, 'sm'), lab('UP', 645, 214, 'sm'), lab('+', 850, 128, 'sm'),
+            lab('A/P ENGAGE', 1255, 13, 'sm'), lab('L', 1176, 32, 'xs'), lab('C', 1258, 32, 'xs'), lab('R', 1340, 32, 'xs'),
+            lab('F/D<br>ON', 42, 22, 'sm'), lab('OFF', 42, 143, 'sm'), lab('F/D<br>ON', 1420, 22, 'sm'), lab('OFF', 1425, 143, 'sm')
+        ].join('');
+        return `${st}${labels}
+        <div class="rsw" id="fd-L" style="${ctr(42, 102, 40, 40)}"><i class="lv"></i></div>
+        <div class="atsw" id="atsw" style="${ctr(128, 46, 62, 62)}">${svgAT(true)}</div>
+        ${disp('disp-ias', 250, 49, 130, 42)}
+        ${rbtn('btn-sel', 205, 122, 36)}
+        ${knob('wrap-ias', 248, 184, 100, svgSpeed)}
+        ${btn('btn-thr', 'THR', 125, 112, 54, 52, 'flat')}${btn('btn-speed', 'SPD', 125, 195, 54, 52, 'flat')}
+        ${btn('btn-lnav', 'L NAV', 360, 53, 54, 52, 'flat')}${btn('btn-vnav', 'V NAV', 360, 115, 54, 52, 'flat')}${btn('btn-flch', 'FLCH', 360, 197, 54, 52, 'flat')}
+        ${disp('disp-hdg', 490, 48, 130, 40)}
+        ${knob('wrap-hdg', 492, 124, 78, svgHdg(true))}
+        ${btn('btn-hdghold', 'HOLD', 491, 195, 54, 52, 'flat')}
+        ${disp('disp-vs', 698, 49, 178, 42)}
+        ${vsw(697, 170, 58, 136)}
+        ${btn('btn-vs', 'VS', 775, 187, 54, 52, 'flat')}
+        ${disp('disp-alt', 930, 49, 180, 42)}
+        ${knob('wrap-alt', 938, 122, 80, svgAlt)}
+        ${btn('btn-althld', 'HOLD', 938, 190, 54, 52, 'flat')}
+        ${btn('btn-loc', 'LOC', 1087, 127, 54, 52, 'flat')}${btn('btn-app', 'APP', 1087, 197, 54, 52, 'flat')}
+        ${btn('btn-cmda', 'CMD', 1173, 68, 56, 52, 'flat')}${btn('btn-cmdb', 'CMD', 1255, 68, 56, 52, 'flat')}${btn('btn-cmdc', 'CMD', 1338, 68, 56, 52, 'flat')}
+        <div class="disengage plain" id="btn-disengage" style="left:1170px;top:222px;width:188px;height:50px"><span class="tt">DISENGAGE</span><div class="bar"></div></div>
+        <div class="rsw" id="fd-R" style="${ctr(1423, 105, 40, 40)}"><i class="lv"></i></div>`;
+    }
+
+    // ================================================== LAYOUT: Airbus FCU
+    function buildAirbus() {
+        const st = svgWrap(810, 228, `
+            ${arc(672, 144, 55, 12, 70)}${arc(672, 144, 55, 110, 168)}
+            ${arc(500, 144, 55, -70, -30)}${arc(500, 144, 55, 30, 70)}
+            <path class="ln" style="stroke-width:1.5;opacity:.5" d="M330,84 V210 M588,84 V210"/>
+            ${plus(18, 90)}${plus(792, 90)}${plus(18, 214)}${plus(792, 214)}`);
+        const labels = [
+            lab('SPD', 52, 22, 'xs'), lab('HDG', 214, 22, 'xs'), lab('LAT', 292, 22, 'xs'),
+            lab('ALT', 428, 22, 'xs'), lab('LVL/CH', 520, 22, 'xs'), lab('V/S', 618, 22, 'xs'),
+            lab('SPD<br>MACH', 32, 104, 'xs'), lab('HDG<br>TRK', 322, 100, 'xs'), lab('V/S<br>FPA', 455, 100, 'xs'),
+            lab('100', 452, 100, 'xs'), lab('1000', 548, 100, 'xs'),
+            lab('METRIC<br>ALT', 610, 90, 'xs'), lab('UP', 718, 104, 'xs'), lab('DN', 718, 188, 'xs'),
+            lab('PUSH<br>TO<br>LEVEL<br>OFF', 770, 146, 'xs')
+        ].join('');
+        return `${st}
+        <div class="lcdp" style="left:18px;top:10px;width:312px;height:62px"></div>
+        <div class="lcdp" style="left:342px;top:10px;width:448px;height:62px"></div>
+        ${labels}
+        ${disp('disp-ias', 98, 46, 118, 40, 'lcd')}
+        ${disp('disp-hdg', 250, 46, 118, 40, 'lcd')}
+        ${disp('disp-alt', 468, 46, 170, 40, 'lcd')}
+        ${disp('disp-vs', 668, 46, 190, 40, 'lcd')}
+        ${rbtn('btn-spdmach', 72, 100, 34)}
+        ${knob('wrap-ias', 120, 150, 80, svgRound('ias', false, false))}
+        ${knob('wrap-hdg', 250, 150, 80, svgRound('hdg', false, true))}
+        ${rbtn('btn-hdgtrk', 370, 100, 34)}
+        ${btn('btn-cmda', 'AP1', 352, 150, 44, 40, 'ab')}${btn('btn-cmdb', 'AP2', 404, 150, 44, 40, 'ab')}
+        ${btn('btn-athr', 'A/THR', 378, 198, 52, 40, 'ab')}
+        ${btn('btn-loc', 'LOC', 250, 204, 54, 40, 'ab')}
+        ${knob('wrap-alt', 500, 150, 84, svgRound('alt', true, false))}
+        ${rbtn('btn-metric', 566, 100, 30)}
+        ${btn('btn-exped', 500, 204, 54, 40, 'ab')}
+        ${knob('wrap-vs', 672, 150, 80, svgRound('vs', false, false))}
+        ${btn('btn-app', 'APPR', 672, 204, 54, 40, 'ab')}`;
+    }
+
+    // ============================================ LAYOUT: Concorde AFS panel
+    function buildConcorde() {
+        const bt = (id, l, cx, cy) => btn(id, l, cx, cy, 42, 32, 'flat cc');
+        const sw = (id, cx, cy, cls) => `<div class="tsw ${cls || ''}" id="${id}" style="${ctr(cx, cy, 34, 72)}"><i class="lv"></i></div>`;
+        const svgSlot = (id, diag) => `<svg viewBox="0 0 100 100"><defs>
+            <radialGradient id="gSl${id}" cx="38%" cy="30%" r="80%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient></defs>
+            <circle cx="50" cy="50" r="47" fill="#17181a" stroke="#d0d0d0" stroke-width="3"/>
+            <g id="dial-${id}" class="rot"><circle cx="50" cy="50" r="40" fill="url(#gSl${id})" stroke="#2a2b2d" stroke-width="2"/>
+            <g transform="rotate(${diag ? -38 : 0} 50 50)"><rect x="17" y="43" width="66" height="14" rx="7" fill="#1b1c1e" stroke="#e8e8e8" stroke-width="2"/>
+            <rect x="17" y="49" width="66" height="2" fill="#e8e8e8"/></g></g></svg>`;
+
+        const st = svgWrap(800, 215, `
+            <path class="ln" style="stroke-width:1.5;opacity:.45" d="M190,8 V100 M440,8 V100 M8,100 H792"/>
+            ${screw(12, 12, 8)}${screw(788, 12, 8)}${screw(12, 203, 8)}${screw(788, 203, 8)}`);
+        const labels = [
+            lab('AUTOTHROTTLE', 152, 48, 'xs'), lab('MACH', 35, 59, 'xs'), lab('KNOTS', 150, 112, 'xs'), lab('SPEED SELECT', 150, 204, 'xs'),
+            lab('AT1', 28, 204, 'xs'), lab('AT2', 82, 204, 'xs'), lab('FD1', 215, 204, 'xs'), lab('FD2', 660, 204, 'xs'),
+            lab('AP1', 410, 112, 'xs'), lab('AP2', 458, 112, 'xs'), lab('AP1', 410, 204, 'xs'), lab('AP2', 458, 204, 'xs'),
+            lab('HDG TRK<br>PULL PUSH  1', 290, 204, 'xs'), lab('VOR REF<br>LOC', 372, 204, 'xs'),
+            lab('HDG TRK<br>PULL PUSH  2', 535, 204, 'xs'), lab('VOR REF<br>LOC', 618, 204, 'xs'),
+            lab('FEET', 730, 112, 'xs'), lab('ALTITUDE SELECT', 730, 204, 'xs')
+        ].join('');
+        return `${st}${labels}
+        ${bt('btn-machhold', 'MACH<br>HOLD', 35, 32)}${bt('btn-speed', 'IAS<br>HOLD', 86, 32)}${bt('btn-iasacq', 'IAS<br>ACQ', 86, 70)}
+        ${disp('disp-ias', 150, 82, 62, 26, 'dsm')}
+        ${disp('disp-mach', 35, 80, 52, 24, 'dsm')}
+        ${bt('btn-ins', 'INS', 225, 32)}${bt('btn-trkhdg', 'TRK<br>HDG', 271, 32)}
+        ${bt('btn-backbeam', 'BACK<br>BEAM', 225, 70)}${bt('btn-vorloc', 'VOR<br>LOC', 271, 70)}
+        ${bt('btn-hdghold', 'HDG<br>HOLD', 326, 32)}${bt('btn-turb', 'TURB', 378, 32)}${bt('btn-pitchhold', 'PITCH<br>HOLD', 428, 32)}
+        ${bt('btn-goaround', 'GO<br>AROUND', 378, 70)}${bt('btn-land', 'LAND', 428, 70)}
+        ${bt('btn-mach2', 'MACH<br>HOLD', 493, 32)}${bt('btn-maxclimb', 'MAX<br>CLIMB', 550, 32)}${bt('btn-ias2', 'IAS<br>HOLD', 606, 32)}${bt('btn-althld', 'ALT<br>HOLD', 662, 32)}
+        ${bt('btn-glide', 'GLIDE', 493, 70)}${bt('btn-maxcruise', 'MAX<br>CRUISE', 550, 70)}${bt('btn-vs', 'VERT<br>SPEED', 606, 70)}${bt('btn-altacq', 'ALT<br>ACQ', 662, 70)}
+        ${disp('disp-alt', 730, 82, 92, 26, 'dsm')}
+        ${sw('atsw', 28, 152)}${sw('btn-at2', 82, 152)}
+        ${knob('wrap-ias', 150, 157, 64, svgSlot('ias', false))}
+        ${sw('fd-L', 215, 152, 'fd')}${sw('fd-R', 660, 152, 'fd')}
+        ${disp('disp-hdg', 268, 128, 72, 26, 'dsm')}${disp('disp-crsL', 346, 128, 72, 26, 'dsm')}
+        ${knob('wrap-hdg', 268, 178, 36, svgRound('hdg', false, false))}${knob('wrap-crsL', 352, 178, 36, svgRound('crsL', false, false))}
+        ${sw('btn-cmda', 410, 152)}${sw('btn-cmdb', 458, 152)}
+        ${disp('disp-hdg2', 535, 128, 72, 26, 'dsm')}${disp('disp-crsR', 612, 128, 72, 26, 'dsm')}
+        ${knob('wrap-hdg2', 512, 178, 36, svgRound('hdg2', false, false))}${knob('wrap-crsR', 598, 178, 36, svgRound('crsR', false, false))}
+        ${knob('wrap-alt', 730, 160, 76, svgSlot('alt', true))}`;
+    }
+
+    // ================================================ LAYOUT: MD-11 (and DC-10)
+    function buildMD11() {
+        const sel = (cx, cy) => `<div class="rbtn" style="${ctr(cx, cy, 16, 16)}border-width:2px"></div>`;
+        const st = svgWrap(600, 190, `
+            ${screw(12, 12, 8)}${screw(588, 12, 8)}${screw(12, 178, 8)}${screw(588, 178, 8)}
+            ${ticks(174, 112, [-120, -60, 0, 60, 120, 180], 27, 34)}
+            <path class="ln" style="stroke-width:2" d="M404,136 V146 H450 V160 M404,136 H394"/>`);
+        const labels = [
+            lab('IAS', 50, 15, 'xs'), lab('MACH', 100, 15, 'xs'), lab('HDG', 148, 15, 'xs'), lab('TRK', 198, 15, 'xs'),
+            lab('FEET', 360, 15, 'xs'), lab('METER', 424, 15, 'xs'), lab('V/S', 482, 15, 'xs'), lab('FPA', 534, 15, 'xs'),
+            lab('25', 139, 92, 'xs'), lab('AUTO', 174, 74, 'xs'), lab('5', 209, 92, 'xs'),
+            lab('10', 209, 132, 'xs'), lab('15', 174, 150, 'xs'), lab('20', 139, 132, 'xs'),
+            lab('AFS&nbsp;&nbsp;OVRD&nbsp;&nbsp;OFF', 279, 146, 'xs'), lab('1', 255, 158, 'xs'), lab('2', 303, 158, 'xs')
+        ].join('');
+        return `${st}${labels}
+        ${sel(70, 15)}${sel(174, 15)}${sel(384, 15)}${sel(506, 15)}
+        ${disp('disp-ias', 76, 56, 86, 22, 'blue sm')}
+        ${disp('disp-hdg', 172, 52, 74, 22, 'blue sm')}
+        ${disp('disp-alt', 394, 56, 92, 22, 'blue sm')}
+        ${disp('disp-vs', 506, 56, 96, 22, 'blue sm')}
+        ${btn('btn-app', 'APPR/LAND', 279, 63, 60, 20, 'flat cc')}
+        <div class="afbox" style="${ctr(279, 100, 98, 28)}">AUTO FLIGHT</div>
+        ${knob('wrap-ias', 70, 112, 46, svgSpeed)}
+        ${btn('btn-speed', 'FMS<br>SPD', 72, 170, 34, 24, 'flat cc')}
+        ${knob('wrap-hdg', 174, 112, 48, svgHdg(false))}
+        ${btn('btn-hdghold', 'NAV', 174, 170, 34, 18, 'flat cc')}
+        <div class="afs" id="btn-cmda" style="${ctr(255, 172, 46, 18)}"></div>
+        <div class="afs" id="btn-cmdb" style="${ctr(303, 172, 46, 18)}"></div>
+        ${knob('wrap-alt', 394, 112, 44, svgAlt)}
+        ${btn('btn-althld', 'PROF', 450, 170, 34, 18, 'flat cc')}
+        ${vsw(504, 112, 30, 58)}
+        ${btn('btn-vs', 'V/S', 504, 170, 34, 18, 'flat cc')}`;
+    }
+
+    // ================================================ LAYOUT: AN-124 / AN-225
+    function buildAntonov() {
+        const rl = (id, cx, cy, d, c) =>
+            `<div class="rl" id="${id}" style="${ctr(cx, cy, d, d)}--c1:${c[0]};--c2:${c[1]}"></div>`;
+        const sq = (id, l, cx, cy, w = 56, h = 40) => btn(id, l, cx, cy, w, h, 'flat cc');
+        const arcU = (x, y) => `<path d="M${x - 28},${y + 36} Q${x},${y + 56} ${x + 28},${y + 36}" stroke="#e08a50" stroke-width="3" fill="none" stroke-linecap="round"/>`;
+        const G = ['#4dff9a', '#0b5a30'], B = ['#7a7aff', '#17177a'], BR = ['#b0673a', '#3a1a0a'],
+              WH = ['#ffffff', '#9a9ea2'], BL = ['#4db4ff', '#0a3f7a'];
+
+        const st = svgWrap(1400, 380, `
+            <rect x="20"  y="30" width="192" height="320" rx="14" fill="#161c1f" stroke="#050607" stroke-width="3"/>
+            <rect x="238" y="30" width="325" height="320" rx="14" fill="#161c1f" stroke="#050607" stroke-width="3"/>
+            <rect x="596" y="30" width="501" height="320" rx="14" fill="#161c1f" stroke="#050607" stroke-width="3"/>
+            <rect x="1105" y="30" width="275" height="320" rx="10" fill="#5b7a88" stroke="#1e2f37" stroke-width="3"/>
+            <rect x="795" y="83" width="114" height="40" rx="3" fill="#08090a" stroke="#3a3f42" stroke-width="2"/>
+            <rect x="1130" y="52" width="230" height="22" fill="none"/>
+            ${arcU(125, 200)}${arcU(462, 200)}${arcU(1160, 290)}
+            <circle cx="842" cy="213" r="52" fill="#0b0f11" stroke="#2c3236" stroke-width="2"/>
+            <path d="M842,213 L822,195" stroke="#8c9296" stroke-width="12" stroke-linecap="round"/>`);
+
+        const labels = [
+            lab('V app', 128, 55, 'sm'), lab('KM/H', 135, 130, 'xs'),
+            lab('BOTM ECHELON', 468, 66, 'xs'), lab('METERS', 468, 128, 'xs'),
+            lab('VRTCL VEL', 322, 252, 'xs'),
+            lab('DAY', 392, 282, 'xs'), lab('NIGHT', 392, 335, 'xs'), lab('ECHELON', 459, 274, 'xs'),
+            lab('ER', 664, 70, 'sm'), lab('AT', 660, 158, 'sm'), lab('APM', 653, 238, 'sm'),
+            lab('VOR1', 759, 165, 'xs'), lab('COURSE II', 746, 192, 'xs'), lab('COURSE I', 742, 222, 'xs'),
+            lab('VOR2', 925, 168, 'xs'), lab('NAVIG', 945, 201, 'xs'), lab('APPROACH', 944, 231, 'xs'),
+            lab('HORIZ', 753, 286, 'xs'), lab('PC', 842, 288, 'xs'), lab('VRTCL', 931, 294, 'xs'),
+            lab('HIGH', 1042, 78, 'sm'), lab('MAX', 1038, 170, 'sm'), lab('VEL', 1040, 260, 'sm'),
+            `<div class="lab xs" style="left:1155px;top:62px;color:#0c1a20">VOR1 &nbsp;VOR2 &nbsp;APK1 &nbsp;APK2</div>`,
+            `<div class="lab xs" style="left:1180px;top:170px;color:#0c1a20">M &nbsp;&nbsp;S</div>`,
+            `<div class="lab xs" style="left:1245px;top:228px;color:#0c1a20">HDG</div>`
+        ].join('');
+
+        return `${st}${labels}
+        ${disp('disp-ias', 135, 95, 100, 42)}
+        ${knob('wrap-ias', 125, 200, 80, svgSpeed)}
+        ${vsw(322, 150, 66, 180)}
+        ${disp('disp-alt', 468, 98, 140, 46)}
+        ${knob('wrap-alt', 462, 195, 80, svgAlt)}
+        ${btn('btn-at2', 'Нз', 322, 303, 52, 52, 'flat cc')}
+        <div class="fdsw" id="fd-L" style="${ctr(392, 306, 26, 44)}"><i class="lv" style="height:16px"></i></div>
+        ${btn('btn-ias2', 'Vy', 459, 305, 52, 52, 'flat cc')}
+        ${rl('btn-cmda', 660, 103, 50, G)}
+        ${rl('btn-athr', 653, 195, 44, G)}
+        ${rl('btn-cmdb', 647, 272, 44, G)}
+        ${knob('wrap-crsL', 842, 213, 100, svgRound('crsL', true, false))}
+        ${rl('btn-hdghold', 753, 318, 40, G)}${rl('btn-althld', 842, 325, 44, BL)}${rl('btn-vs', 931, 327, 40, G)}
+        ${rl('btn-lvlchg', 1040, 115, 50, B)}${rl('btn-n1', 1036, 207, 50, BR)}${rl('btn-speed', 1030, 297, 50, WH)}
+        ${disp('disp-alt2', 1245, 112, 230, 62, 'led')}
+        ${disp('disp-hdg', 1245, 195, 110, 40, 'led')}
+        ${knob('wrap-hdg', 1160, 280, 72, svgRound('hdg', true, false))}
+        ${sq('btn-loc', 'LOC', 1245, 275)}${sq('btn-app', 'APP', 1325, 275)}
+        ${sq('btn-nav', 'NAV', 1245, 322)}${sq('btn-flch', 'FLCH', 1325, 322)}`;
+    }
+
+    // Tu-144 round map indicator (photo: grey-teal glass, bezel ring marked in 10-degree steps,
+    // fixed track line with tick marks). The compass ring turns with the aircraft heading.
+    function scopeHTML(cx, cy, d) {
+        let t = '';
+        for (let a = 0; a < 360; a += 5) {
+            const long = a % 10 === 0, r0 = long ? 124 : 132, r1 = 142;
+            const sn = Math.sin(a * Math.PI / 180), cs = Math.cos(a * Math.PI / 180);
+            t += `<path d="M${(r0 * sn).toFixed(1)},${(-r0 * cs).toFixed(1)} L${(r1 * sn).toFixed(1)},${(-r1 * cs).toFixed(1)}" stroke="#dfe9e9" stroke-width="${long ? 2 : 1.1}"/>`;
+            if (long) t += `<text x="${(111 * sn).toFixed(1)}" y="${(-111 * cs + 4).toFixed(1)}" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="11" fill="#dfe9e9" transform="rotate(${a} ${(111 * sn).toFixed(1)} ${(-111 * cs).toFixed(1)})">${a / 10}</text>`;
+        }
+        return `<div class="scope on" id="tu-scope" style="${ctr(cx, cy, d, d)}"><svg viewBox="-160 -160 320 320" width="${d}" height="${d}">
+            <defs><clipPath id="scopeClip"><circle r="120"/></clipPath><radialGradient id="glassOff" cx="45%" cy="40%" r="75%"><stop offset="0" stop-color="#a9aeb1"/><stop offset=".6" stop-color="#7b8083"/><stop offset="1" stop-color="#3f4446"/></radialGradient><radialGradient id="paperGlow"><stop offset="0" stop-color="#fff7b8"/><stop offset=".75" stop-color="#f1dd7e"/><stop offset="1" stop-color="#cdb04a"/></radialGradient><radialGradient id="scopeGlow"><stop offset="0" stop-color="rgba(255,255,255,.10)"/><stop offset=".7" stop-color="rgba(255,255,255,0)"/><stop offset="1" stop-color="rgba(0,40,50,.3)"/></radialGradient></defs>
+            <circle r="158" fill="#0c0d0e"/>
+            <circle r="146" fill="#0e1011" stroke="#3a3d3f" stroke-width="2"/>
+            <circle r="123" fill="none" stroke="#b9a25a" stroke-width="3"/>
+            <circle class="face" r="121"/>
+            <g class="offglare" clip-path="url(#scopeClip)"><path d="M-110,-30 L-40,-110 L-10,-100 L-90,10Z" fill="#fff" opacity=".35"/><path d="M20,60 L100,10 L110,40 L40,90Z" fill="#fff" opacity=".2"/><path d="M60,-90 L112,-40 L100,-30 L50,-80Z" fill="#ff7a4a" opacity=".35"/></g>
+                        <g class="pmap" fill="none" stroke="#7a6320" stroke-width=".8" stroke-dasharray="3 4" opacity=".4"><circle r="48"/><circle r="96"/></g>
+            <g id="scope-ring"><g clip-path="url(#scopeClip)"><g class="pmap" id="scope-map" fill="rgba(120,90,20,.05)" stroke="#6b5420" stroke-opacity=".5" stroke-width="1" stroke-linejoin="round">
+                <path d="M-92,-42 L-76,-66 L-48,-78 L-30,-70 L-12,-58 L-24,-38 L-44,-30 L-62,-14 L-82,6 L-98,-12Z"/>
+                <path d="M18,-72 L52,-84 L84,-70 L104,-46 L94,-18 L110,12 L92,34 L64,38 L42,12 L30,-26Z"/>
+                <path d="M-44,22 L-14,36 L-22,66 L-16,92 L-44,104 L-66,76 L-58,44Z"/>
+                <path d="M62,62 L98,66 L104,88 L78,100 L58,90Z"/>
+                <path d="M-18,-96 L8,-104 L22,-92 L0,-86Z"/>
+                <path d="M-70,-20 Q-40,-10 -20,-26 M52,-50 Q70,-34 88,-40 M-30,56 Q-10,60 0,72" fill="none"/>
+                <g fill="#6b5420" stroke="none" opacity=".55" font-family="Arial" font-size="8"><text x="-34" y="-86">ЭЛЕКТРОСТАЛЬ</text><text x="-60" y="-20">МУРОМ</text><text x="-6" y="14">ВЛАДИМИР</text><text x="14" y="40">ПАМЕНСКОЕ</text><text x="-84" y="50">РЯЗАНЬ</text></g>
+            </g></g>${t}</g>
+            <g class="rdr" clip-path="url(#scopeClip)">
+                <g fill="none" stroke="#3be86a" stroke-width="1" opacity=".55"><circle r="30"/><circle r="60"/><circle r="90"/><circle r="120"/>
+                    <path d="M-120,0 H120 M0,-120 V120" opacity=".5"/></g>
+                <g id="radar-ap"></g>
+                <g><animateTransform attributeName="transform" type="rotate" from="0 0 0" to="360 0 0" dur="4s" repeatCount="indefinite"/>
+                    <path d="M0,0 L0,-120 A120,120 0 0 0 -50.7,-108.8 Z" fill="rgba(93,255,122,.24)"/>
+                    <line x1="0" y1="0" x2="0" y2="-120" stroke="#9dffae" stroke-width="1.8"/></g>
+                <g id="radar-blips"></g>
+                <path d="M0,-6 L4.5,5 L0,2.5 L-4.5,5Z" fill="#cfffd8" stroke="#08210f" stroke-width=".8"/>
+            </g>
+            <text class="rdr" id="radar-range" x="-120" y="124" font-size="11" font-weight="bold" font-family="Arial" fill="#9dffae">125 км</text>
+            <g class="trk" stroke-width="2.4" fill="none"><path d="M0,-121 V121"/></g>
+            <g class="trk" stroke-width="1.2" fill="none"><path d="M-5,-96 H5 M-5,-72 H5 M-5,-48 H5 M-5,-24 H5 M-5,24 H5 M-5,48 H5 M-5,72 H5 M-5,96 H5"/></g>
+            <g class="trkt" font-family="Arial" font-size="8" font-weight="bold"><text x="7" y="-94">5</text><text x="7" y="-70">4</text><text x="7" y="-46">3</text><text x="7" y="-22">2</text><text x="7" y="28">2</text><text x="7" y="52">4</text><text x="7" y="76">6</text><text x="7" y="100">9</text></g>
+            <circle r="3" fill="none" class="trk" stroke-width="1.4"/>
+            <path d="M92,70 l-10,-1 l5,-9 z" fill="#fff" stroke="#111" stroke-width="1"/>
+            <circle class="glow" r="146"/></svg></div>`;
+    }
+
+    // ---- Tu-144 radar mode: shows other GeoFS multiplayer aircraft around you (track-up),
+    // plus airport ground data (runways, taxiways, aprons, stands) from Immersive Airports
+    // when that script is installed and has an airport loaded.
+    // Blip label = altitude difference in hundreds of feet; red = within 1000 ft of you.
+    // In radar mode the ВВОД button cycles the range.
+    const RADAR_RANGES = [30, 50, 125, 250, 375];   // km (matches the range knob scale)
+    let radarOn = false, radarRangeIdx = 2;
+    let podsvet = 10, mapX = 0, mapY = 0, podDrag = null;
+    function applyPodsvet() {
+        const w = $('tu-podsvet');
+        stage.style.filter = w ? `brightness(${(0.55 + 0.045 * podsvet).toFixed(2)})` : '';
+        const rib = w && w.querySelector('.rib');
+        if (rib) rib.style.backgroundPositionY = (podsvet * 11) + 'px';
+    }
+    function applyMapPan() {
+        const m = $('scope-map');
+        if (m) m.setAttribute('transform', `translate(${mapX.toFixed(1)},${mapY.toFixed(1)})`);
+    }
+    function ipoMove(dx, dy) {          // screen direction (-1/0/1); the map slides the opposite way
+        const th = (typeof scopeAng === 'number' ? scopeAng : 0) * Math.PI / 180, st = 6;
+        const sx = -dx * st, sy = -dy * st;
+        mapX = Math.max(-110, Math.min(110, mapX + Math.cos(th) * sx + Math.sin(th) * sy));
+        mapY = Math.max(-110, Math.min(110, mapY - Math.sin(th) * sx + Math.cos(th) * sy));
+        applyMapPan();
+    }
+    window.addEventListener('mousemove', e => {
+        if (!podDrag) return;
+        podDrag.acc += podDrag.y - e.clientY; podDrag.y = e.clientY;
+        while (Math.abs(podDrag.acc) >= 7) {
+            const d = podDrag.acc > 0 ? 1 : -1;
+            podsvet = Math.max(0, Math.min(10, podsvet + d)); podDrag.acc -= d * 7; applyPodsvet();
+        }
+    });
+    window.addEventListener('mouseup', () => { podDrag = null; });
+    const rlsState = { mode: 1, bright: 3, contr: 3, marks: 1 };   // mode: 0 ГОТОВ, 1 ЗЕМЛЯ, 2 МЕТЕО, 3 КОНТУР
+    function rotateRk(id, i) {
+        const el = $(id); if (!el) return;
+        const angs = (el.dataset.angs || '0').split(',').map(Number);
+        const g = el.querySelector('.rot');
+        if (g) g.style.transform = `rotate(${angs[i]}deg)`;
+    }
+    function applyRls() {
+        const scr = $('rls-screen');
+        if (scr) scr.style.filter = `brightness(${[0.45, 0.7, 1, 1.25, 1.5][rlsState.bright]}) contrast(${[0.6, 0.8, 1, 1.25, 1.5][rlsState.contr]})`;
+        const rg = $('rls-rings');
+        if (rg) rg.style.opacity = [0, 0.5, 1][rlsState.marks];
+        updateRadar();
+    }
+    function updateRadarRange() {
+        const t = $('radar-range');
+        if (t) t.textContent = RADAR_RANGES[radarRangeIdx] + ' км';
+    }
+    function setRadar(on) {
+        radarOn = !!on;
+        const sc = $('tu-scope');
+        if (sc) sc.classList.toggle('radar', radarOn);
+        setOn('tu-rdr', radarOn);
+        const ru = $('tu-rlsunit'); if (ru) ru.classList.toggle('on', radarOn);
+        const rbOn = $('rls-on'); if (rbOn) rbOn.classList.toggle('act', radarOn);
+        const k = $('tu-kadr');
+        if (k) k.style.opacity = radarOn ? '.35' : '1';
+        updateRadarRange();
+        if (radarOn) updateRadar();
+    }
+    function cycleRadarRange() {
+        radarRangeIdx = (radarRangeIdx + 1) % RADAR_RANGES.length;
+        rotateRk('rk-range', 4 - radarRangeIdx);
+        updateRadarRange();
+        updateRadar();
+    }
+    function radarTraffic() {
+        const out = [];
+        try {
+            const mp = window.multiplayer || (window.geofs && geofs.multiplayer);
+            const src = mp && (mp.visibleUsers || mp.users);
+            if (!src) return out;
+            const list = Array.isArray(src) ? src : Object.values(src);
+            const myId = window.geofs && geofs.userRecord ? geofs.userRecord.id : undefined;
+            for (const u of list) {
+                if (!u || (myId !== undefined && u.id === myId)) continue;
+                let lat, lon, alt, hdg;
+                const co = u.lastUpdate && u.lastUpdate.co;
+                if (Array.isArray(co)) { lat = co[0]; lon = co[1]; alt = co[2]; hdg = co[3]; }
+                else if (u.referencePoint) { lat = u.referencePoint.lat; lon = u.referencePoint.lon; alt = u.referencePoint.alt; }
+                else if (Array.isArray(u.llaLocation)) { lat = u.llaLocation[0]; lon = u.llaLocation[1]; alt = u.llaLocation[2]; }
+                lat = Number(lat); lon = Number(lon);
+                if (!isFinite(lat) || !isFinite(lon)) continue;
+                out.push({ lat: lat, lon: lon, altFt: (Number(alt) || 0) * 3.28084, hdg: isFinite(Number(hdg)) ? Number(hdg) : null,
+                           cs: String(u.callsign || u.name || '').slice(0, 8).replace(/[<>&]/g, '') });
+            }
+        } catch (e) {}
+        return out;
+    }
+
+    // Airport ground layer, read from Immersive Airports (window.IA_DATA.state)
+    function radarAirport(me, hdg, rangeM, R) {
+        const IA = window.IA_DATA, st = IA && IA.state;
+        if (!st) return '';
+        const k = R / rangeM, h = hdg * Math.PI / 180, cH = Math.cos(h), sH = Math.sin(h);
+        const lonScale = 111320 * Math.max(.15, Math.cos(me.lat * Math.PI / 180));
+        const proj = p => {
+            const e = (p.lon - me.lon) * lonScale, n = (p.lat - me.lat) * 111320;
+            return [(e * cH - n * sH) * k, -(e * sH + n * cH) * k];
+        };
+        const lim = R * 1.6;
+        let budget = 2500;
+        const path = (map, close) => {
+            let d = '';
+            if (!map) return d;
+            for (const f of map.values()) {
+                const pts = f.points;
+                if (!pts || pts.length < 2 || budget <= 0) continue;
+                const xy = pts.map(proj);
+                if (!xy.some(q => Math.abs(q[0]) < lim && Math.abs(q[1]) < lim)) continue;
+                budget -= xy.length;
+                d += 'M' + xy.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join('L') + (close ? 'Z' : '');
+            }
+            return d;
+        };
+        let out = '';
+        const ap = path(st.aprons, true);
+        if (ap) out += `<path d="${ap}" fill="rgba(140,150,150,.22)" stroke="none"/>`;
+        const tl = path(st.taxilanes);
+        if (tl) out += `<path d="${tl}" fill="none" stroke="#8c7c30" stroke-width=".7" stroke-linejoin="round"/>`;
+        const tw = path(st.taxiways);
+        if (tw) out += `<path d="${tw}" fill="none" stroke="#f1c918" stroke-width="1.1" stroke-linejoin="round"/>`;
+        const rw = path(st.runways);
+        if (rw) out += `<path d="${rw}" fill="none" stroke="#e8e8e0" stroke-width="3.2" stroke-linecap="butt"/>`;
+        if (st.runways) for (const f of st.runways.values()) {
+            const pts = f.points;
+            if (!pts || pts.length < 2 || !f.ref) continue;
+            const q = proj(pts[Math.floor(pts.length / 2)]);
+            if (Math.abs(q[0]) > R || Math.abs(q[1]) > R) continue;
+            out += `<text x="${q[0].toFixed(1)}" y="${(q[1] + 3).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="bold" font-family="Arial" fill="#7dff8f" stroke="#08210f" stroke-width=".4">${String(f.ref).replace(/[<>&]/g, '')}</text>`;
+        }
+        if (st.parking) for (const f of st.parking.values()) {
+            const p = f.point || (f.points && f.points[f.points.length - 1]);
+            if (!p) continue;
+            const q = proj(p);
+            if (Math.abs(q[0]) > R || Math.abs(q[1]) > R) continue;
+            out += `<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="1.3" fill="#ffd21a"/>`;
+        }
+        return out;
+    }
+
+    function updateRadar() {
+        const g = $('radar-blips'), a = $('radar-ap');
+        if (!g) return;
+        const me = ownPos(), hdg = getPlaneHeading();
+        if (!me || hdg === null) { g.innerHTML = ''; if (a) a.innerHTML = ''; const x1 = $('rls-ap'), x2 = $('rls-blips'); if (x1) x1.innerHTML = ''; if (x2) x2.innerHTML = ''; return; }
+        const rangeM = RADAR_RANGES[radarRangeIdx] * 1000, R = 120, myAlt = getAltFt() || 0;
+        const showAp = rlsState.mode === 1 || rlsState.mode === 3, showTr = rlsState.mode === 1 || rlsState.mode === 2;
+        const apSvg = showAp ? radarAirport(me, hdg, rangeM, R) : '';
+        if (a) a.innerHTML = apSvg;
+        const ra = $('rls-ap'); if (ra) ra.innerHTML = apSvg;
+        let svg = '';
+        for (const t of (showTr ? radarTraffic() : []).slice(0, 80)) {
+            const d = distNm(me, t) * 1852;
+            if (d > rangeM) continue;
+            const rel = (bearingDeg(me, t) - hdg) * Math.PI / 180;
+            const r = d / rangeM * R, x = r * Math.sin(rel), y = -r * Math.cos(rel);
+            const dA = Math.round((t.altFt - myAlt) / 100);
+            const col = Math.abs(dA) < 10 ? '#ff5a4a' : '#7dff8f';
+            const lbl = (dA >= 0 ? '+' : '-') + String(Math.abs(dA)).padStart(2, '0');
+            let vec = '';
+            if (t.hdg !== null) {
+                const hh = (t.hdg - hdg) * Math.PI / 180;
+                vec = `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${(x + 10 * Math.sin(hh)).toFixed(1)}" y2="${(y - 10 * Math.cos(hh)).toFixed(1)}" stroke="${col}" stroke-width="1.3"/>`;
+            }
+            svg += `${vec}<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${col}"/>` +
+                   `<text x="${(x + 6).toFixed(1)}" y="${(y - 3).toFixed(1)}" font-size="8" font-family="Arial" font-weight="bold" fill="${col}">${t.cs}</text>` +
+                   `<text x="${(x + 6).toFixed(1)}" y="${(y + 6).toFixed(1)}" font-size="8" font-family="Arial" fill="${col}">${lbl}</text>`;
+        }
+        g.innerHTML = svg;
+        const rb2 = $('rls-blips'); if (rb2) rb2.innerHTML = svg;
+    }
+
+    const rpmPct = [0, 0, 0, 0];
+    function updateGauges() {
+        if (!$('rpm-1')) return;
+        let thr = 0;
+        try { const v = geofs.animation.values; thr = Number(v.throttle); if (!isFinite(thr)) thr = Number(v.rpm) > 0 ? 0.3 : 0; } catch (e) {}
+        const target = Math.max(0, Math.min(1.05, thr)) * 100;
+        for (let i = 0; i < 4; i++) {
+            rpmPct[i] += (target - rpmPct[i]) * 0.25;
+            const n = $('rpm-' + (i + 1));
+            if (n) n.style.transform = `rotate(${(-135 + rpmPct[i] * 2.45).toFixed(1)}deg)`;
+        }
+    }
+
+    // ---- КУРС selector: decides which heading source feeds the КУРС drum and the map ring
+    const CRS_MODES = [
+        { n: 'ОТКЛ', t: 'off' },
+        { n: 'Кпр1', t: 'gyro' }, { n: 'Кпр2', t: 'gyro' }, { n: 'Кпр3', t: 'gyro' },
+        { n: 'Кпр зад', t: 'gyro', rev: true },
+        { n: 'МК1', t: 'mag' }, { n: 'МК2', t: 'mag' }, { n: 'МК3', t: 'mag' },
+        { n: 'ИК', t: 'inert' },
+        { n: 'Кпнп1', t: 'mag' }, { n: 'Кпнп2', t: 'mag' }
+    ];
+    const GYRO_DRIFT = 0.4;                          // deg/min for the free-gyro positions
+    const crsSys = { mode: 6, gyro: null, lastH: null, t: 0, align: false, out: null };
+    const angDiff = (a, b) => ((a - b + 540) % 360 + 360) % 360 - 180;
+    function setCourseMode(i) {
+        crsSys.mode = i;
+        const a = $('tu-a2b');
+        if (a) a.classList.toggle('on', CRS_MODES[i].t === 'off');
+        updateCourseSystem();
+    }
+    function updateCourseSystem() {
+        const now = performance.now(), dt = crsSys.t ? Math.min(1, (now - crsSys.t) / 1000) : 0;
+        crsSys.t = now;
+        const h = getPlaneHeading(), m = CRS_MODES[crsSys.mode];
+        let out = null;
+        if (h !== null) {
+            const decl = values.crs > 180 ? values.crs - 360 : values.crs;
+            const mag = (h - decl + 360) % 360;
+            if (crsSys.gyro === null) crsSys.gyro = mag;
+            if (crsSys.lastH !== null) crsSys.gyro += angDiff(h, crsSys.lastH);
+            crsSys.lastH = h;
+            crsSys.gyro += GYRO_DRIFT / 60 * dt;
+            if (crsSys.align) {
+                const e = angDiff(mag, crsSys.gyro), step = 6 * dt;
+                if (Math.abs(e) <= Math.max(step, 0.2)) { crsSys.gyro = mag; crsSys.align = false; }
+                else crsSys.gyro += Math.sign(e) * step;
+            }
+            crsSys.gyro = (crsSys.gyro % 360 + 360) % 360;
+            if (m.t === 'mag') out = mag;
+            else if (m.t === 'inert') out = h;
+            else if (m.t === 'gyro') out = crsSys.gyro;
+            if (out !== null && m.rev) out = (out + 180) % 360;
+        }
+        crsSys.out = out;
+        const k = $('tu-kurs');
+        if (k) {
+            const txt = out === null ? '   ' : String(Math.round(out) % 360).padStart(3, '0');
+            if (k.dataset.t !== txt) {
+                k.dataset.t = txt;
+                k.innerHTML = `<div class="dr">${[...txt].map(c => `<span>${c === ' ' ? '' : c}</span>`).join('')}</div>`;
+            }
+        }
+    }
+
+    let scopeAng = 0;
+    function updateScope() {
+        updateCourseSystem();
+        const g = $('scope-ring');
+        if (!g) return;
+        const h = crsSys.out;
+        if (h === null) return;                      // ОТКЛ: ring and azimuth freeze
+        const delta = ((-h - scopeAng + 540) % 360 + 360) % 360 - 180;
+        scopeAng += delta;
+        g.style.transform = `rotate(${scopeAng}deg)`;
+        const az = $('tu-az-t');
+        if (az) az.textContent = String(Math.round(h) % 360).padStart(3, '0');
+        if (radarOn) updateRadar();
+    }
+
+    // ====================================================== LAYOUT: Tu-144
+    function buildTu144() {
+        const WH = '#f1f1ea';
+
+        const L = (t, x, y, cls = 'xs', c = WH, ex = '') => `<div class="lab ${cls}" style="left:${x}px;top:${y}px;color:${c};${ex}">${t}</div>`;
+        const rl = (id, cx, cy, d, c, cls = '') => `<div class="rl ${cls}" id="${id}" style="${ctr(cx, cy, d, d)}--c1:${c[0]};--c2:${c[1]}"></div>`;
+        const sec = (l, t, w, h, inner) => `<div style="position:absolute;left:${l}px;top:${t}px;width:${w}px;height:${h}px">${inner}</div>`;
+        const AM = ['#ffb347', '#7a4a08'], G = ['#5dff7a', '#0b5a30'], R = ['#ff6a5a', '#6a1008'];
+        let uid = 0;
+        // rotary selector knob (black, knurled, with pointer)
+        const svgBat = () => {
+            let rib = '';
+            for (let a = 0; a < 360; a += 15) rib += `<line x1="50" y1="14" x2="50" y2="21" transform="rotate(${a} 50 50)"/>`;
+            return `<svg viewBox="0 0 100 100"><defs><radialGradient id="gBat" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="#3a3d41"/><stop offset="1" stop-color="#08090a"/></radialGradient></defs>
+                <g class="rot"><circle cx="50" cy="50" r="38" fill="url(#gBat)" stroke="#4a4d52" stroke-width="2"/>
+                <g stroke="rgba(255,255,255,.16)" stroke-width="1.6">${rib}</g>
+                <path d="M33,58 L42,14 Q50,2 58,14 L67,58 Q50,70 33,58Z" fill="#101112" stroke="#6a6d72" stroke-width="2" stroke-linejoin="round"/>
+                <path d="M46,16 L44,54 M54,16 L56,54" stroke="rgba(255,255,255,.18)" stroke-width="1.5" fill="none"/></g></svg>`;
+        };
+        const svgFlute = id => {
+            let f = '';
+            for (let a = 0; a < 360; a += 15) f += `<circle cx="${(50 + 40 * Math.sin(a * Math.PI / 180)).toFixed(1)}" cy="${(50 - 40 * Math.cos(a * Math.PI / 180)).toFixed(1)}" r="5.5" fill="#17181a" stroke="#2f3135" stroke-width="1"/>`;
+            return `<svg viewBox="0 0 100 100"><defs><radialGradient id="gFl${id}" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="#4b4e53"/><stop offset="1" stop-color="#0b0c0d"/></radialGradient></defs>
+                <g id="dial-${id}" class="rot"><circle cx="50" cy="50" r="46" fill="#0a0a0b"/>${f}
+                <circle cx="50" cy="50" r="31" fill="url(#gFl${id})" stroke="#3a3c3f" stroke-width="1.5"/>
+                <path d="M50,26 L50,36" stroke="#d8d8d0" stroke-width="3" stroke-linecap="round"/></g></svg>`;
+        };
+        const svgSel = cap => {
+            if (cap === 'bat') return svgBat();
+            const u = ++uid;
+            let kn = '';
+            for (let a = 0; a < 360; a += 15) kn += `<line x1="50" y1="9" x2="50" y2="14" transform="rotate(${a} 50 50)"/>`;
+            return `<svg viewBox="0 0 100 100"><defs><radialGradient id="gSk${u}" cx="38%" cy="30%" r="80%"><stop offset="0" stop-color="#52565b"/><stop offset="1" stop-color="#0d0e0f"/></radialGradient></defs>
+                <circle cx="50" cy="50" r="48" fill="#0b0b0c" stroke="#2c2e30" stroke-width="2"/>
+                <g class="rot"><circle cx="50" cy="50" r="41" fill="url(#gSk${u})" stroke="#5a5d62" stroke-width="1.5"/>
+                <g stroke="rgba(255,255,255,.12)" stroke-width="1.2">${kn}</g>
+                ${cap === 'arrow'
+                    ? '<path d="M50,5 L68,42 L62,62 H38 L32,42Z" fill="#35373b" stroke="#9a9da2" stroke-width="2.2" stroke-linejoin="round"/>'
+                    : '<rect x="46" y="7" width="8" height="26" rx="3" fill="#e8e8e0"/>'}
+                </g></svg>`;
+        };
+        const selk = (id, cx, cy, d, cap, angs, i, fx = '') =>
+            `<div class="knob selk" id="${id}" data-angs="${angs.join(',')}" data-i="${i}" data-fx="${fx}" style="${ctr(cx, cy, d, d)}">${svgSel(cap)}</div>`;
+        const tgl = (id, cx, cy, w, h, cls = '') =>
+            `<div class="tgl ${cls}" id="${id}" style="${ctr(cx, cy, w, h)}"><i class="nut"></i><i class="lv2"></i></div>`;
+        const ann = (id, t, cx, cy, w, h) => `<div class="ann free" id="${id}" style="${ctr(cx, cy, w, h)}">${t}</div>`;
+        const bolt = (x, y, r = 11) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#0b0b0c" stroke="#26282a" stroke-width="2"/><ellipse cx="${x - 2}" cy="${y - 3}" rx="${(r * .5).toFixed(1)}" ry="${(r * .3).toFixed(1)}" fill="#fff" opacity=".18"/>`;
+
+        // ---------------------------------------------------- TOP ROW: engine RPM gauges + РЛС unit
+        const gauge = (cx, cy, d, n) => {
+            let g = '';
+            for (let p = 0; p <= 110; p += 2) {
+                const a = (-135 + p * 2.45) * Math.PI / 180, major = p % 20 === 0, r0 = major ? 70 : 77, r1 = 86;
+                g += `<line x1="${(100 + r0 * Math.sin(a)).toFixed(1)}" y1="${(100 - r0 * Math.cos(a)).toFixed(1)}" x2="${(100 + r1 * Math.sin(a)).toFixed(1)}" y2="${(100 - r1 * Math.cos(a)).toFixed(1)}" stroke="#eee" stroke-width="${major ? 2.4 : 1}"/>`;
+                if (major && p > 0) g += `<text x="${(100 + 58 * Math.sin(a)).toFixed(1)}" y="${(104 - 58 * Math.cos(a)).toFixed(1)}" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="15" fill="#eee">${p}</text>`;
+            }
+            return `<div style="position:absolute;${ctr(cx, cy, d, d)}"><svg viewBox="0 0 200 200" width="${d}" height="${d}">
+                <circle cx="100" cy="100" r="99" fill="#0b0b0c" stroke="#26282a" stroke-width="2"/>
+                <circle cx="100" cy="100" r="93" fill="#121214" stroke="#555" stroke-width="1"/>${g}
+                <text x="100" y="86" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="13" fill="#eee">100%</text>
+                <text x="100" y="124" text-anchor="middle" font-family="Arial" font-size="9" fill="#cfcfcf">ОБОРОТЫ</text>
+                <text x="100" y="135" text-anchor="middle" font-family="Arial" font-size="9" fill="#cfcfcf">R.P.M. ${n}</text>
+                <g id="rpm-${n}" style="transform-origin:100px 100px;transition:transform .35s;transform:rotate(-135deg)">
+                    <path d="M97,100 L100,22 L103,100Z" fill="#f4f4f0"/></g>
+                <circle cx="100" cy="100" r="9" fill="#202022" stroke="#555" stroke-width="2"/></svg></div>`;
+        };
+        const rlsKnob = (id, cx, cy, d, angs, i) => `<div class="rk" id="${id}" data-angs="${angs.join(',')}" data-i="${i}" title="click = next, right-click / wheel = change" style="${ctr(cx, cy, d, d)}"><svg viewBox="0 0 100 100"><g class="rot"><line x1="50" y1="50" x2="50" y2="10" stroke="#e8e8e0" stroke-width="9" stroke-linecap="round"/></g></svg></div>`;
+        const RLS = `<div class="rlsunit" id="tu-rlsunit" style="position:absolute;left:0;top:0;width:450px;height:330px">
+            <div style="position:absolute;left:0;top:0;width:450px;height:330px;box-sizing:border-box;background:linear-gradient(#222426,#0c0d0e);border:3px solid #050607;border-radius:14px 14px 6px 6px;box-shadow:inset 0 0 14px #000"></div>
+            <svg id="rls-screen" style="position:absolute;left:62px;top:16px" width="266" height="150" viewBox="-150 -125 300 135" preserveAspectRatio="none">
+                <defs><clipPath id="rlsClip"><path d="M-136,-118 Q0,-132 136,-118 L128,6 Q0,14 -128,6Z"/></clipPath></defs>
+                <path d="M-142,-124 Q0,-138 142,-124 L134,12 Q0,22 -134,12Z" fill="#2a2c2e" stroke="#555" stroke-width="3"/>
+                <g clip-path="url(#rlsClip)"><rect x="-150" y="-125" width="300" height="140" class="scr"/>
+                    <g stroke="rgba(255,255,255,.55)" stroke-width=".8" class="rlsrays"></g>
+                    <g class="fx"><g id="rls-rings" fill="none" stroke="#3be86a" stroke-width=".8" opacity=".5"><circle r="40"/><circle r="80"/><circle r="120"/></g>
+                        <g id="rls-ap"></g>
+                        <g><animateTransform attributeName="transform" type="rotate" from="0 0 0" to="360 0 0" dur="4s" repeatCount="indefinite"/>
+                            <path d="M0,0 L0,-150 A150,150 0 0 0 -63,-136 Z" fill="rgba(93,255,122,.24)"/><line x1="0" y1="0" x2="0" y2="-150" stroke="#9dffae" stroke-width="1.6"/></g>
+                        <g id="rls-blips"></g></g></g>
+                <circle r="6" fill="#111" stroke="#666" stroke-width="2"/></svg>
+            <div class="rb" id="rls-on" style="left:352px;top:30px;width:78px;height:62px;font-size:26px">РЛС</div>
+            <div class="rb" id="rls-off" style="left:352px;top:100px;width:78px;height:50px;font-size:18px">ОТКЛ</div>
+            ${rlsKnob('rk-freq', 32, 190, 44, [-120, -80, -40, 0, 40, 80, 120], 3)}
+            ${rlsKnob('rk-marks', 418, 190, 44, [-60, 0, 60], 1)}
+            ${rlsKnob('rk-mode', 80, 268, 44, [63, 78, 95, 110], rlsState.mode)}
+            ${rlsKnob('rk-bright', 160, 292, 38, [-120, -60, 0, 60, 120], rlsState.bright)}
+            ${rlsKnob('rk-contr', 250, 292, 38, [-120, -60, 0, 60, 120], rlsState.contr)}
+            ${rlsKnob('rk-range', 400, 270, 44, [-67, -80, -95, -108, -120], 4 - radarRangeIdx)}
+            ${rlsKnob('rk-centre', 225, 214, 56, [-135, -90, -45, 0, 45, 90, 135], 3)}
+            ${L('ЧАСТОТА', 40, 236, 'xs', WH)}${L('МЕТКИ', 412, 232, 'xs', WH)}${L('ЯРКОСТЬ', 160, 320, 'xs', WH, 'font-size:10px')}${L('КОНТРАСТ', 252, 320, 'xs', WH, 'font-size:10px')}
+            ${L('ГОТОВ', 128, 244, 'xs', WH, 'font-size:10px')}${L('ЗЕМЛЯ', 128, 258, 'xs', WH, 'font-size:10px')}${L('МЕТЕО', 128, 272, 'xs', WH, 'font-size:10px')}${L('КОНТУР', 128, 286, 'xs', WH, 'font-size:10px')}
+            ${L('375', 352, 250, 'xs', WH, 'font-size:10px')}${L('250', 352, 262, 'xs', WH, 'font-size:10px')}${L('125', 352, 274, 'xs', WH, 'font-size:10px')}${L('50', 352, 286, 'xs', WH, 'font-size:10px')}${L('30', 352, 298, 'xs', WH, 'font-size:10px')}
+        </div>`;
+        const TOP = gauge(110, 150, 190, 1) + gauge(320, 150, 190, 2) + sec(455, 5, 450, 330, RLS) + gauge(1020, 150, 190, 3) + gauge(1230, 150, 190, 4);
+
+        // ---------------------------------------------------- A: map indicator (400 x 450)
+        const lampA = [-50, -17, 17, 50];
+        const lampNums = lampA.map((a, k) => L(String(k + 1), (340 + 41 * Math.sin(a * Math.PI / 180)).toFixed(0), (52 - 41 * Math.cos(a * Math.PI / 180)).toFixed(0), 'xs')).join('');
+        const A = `${svgWrap(400, 450, `
+            <rect x="1.5" y="1.5" width="397" height="447" rx="12" fill="#0b0c0d" stroke="#050607" stroke-width="3"/>
+            <circle cx="195" cy="192" r="171" fill="#131516" stroke="#2c2f31" stroke-width="3"/>
+            ${screw(14, 436, 7)}${screw(386, 436, 7)}`)}
+        ${scopeHTML(195, 192, 330)}
+        <div class="ann free on" id="tu-pu" style="${ctr(25, 24, 40, 28)}background:linear-gradient(#ff5a6a,#b0102a);color:#fff;font-size:15px">С</div>
+        ${disp('tu-kadr', 34, 66, 62, 24, 'drum dsm')}
+        ${selk('tu-lamp', 340, 54, 56, 'dot', lampA, 2, 'lamp')}
+        <div class="sw" id="tu-podsvet" title="ПОДСВЕТ: scroll the mouse wheel or drag up/down (panel illumination)" style="${ctr(30, 322, 46, 58)}"><i class="rib"></i><i class="emb">Ө</i></div>
+        ${selk('tu-mode', 72, 394, 66, 'dot', [-59, -42, 0, 38, 63], 2)}
+        <div class="btn flat free on" id="tu-b1" style="${ctr(143, 397, 40, 40)}"><span class="bt" style="color:#ff6f86;text-shadow:0 0 8px #ff2a4a;font-size:12px">40</span></div>
+        <div class="btn flat free" id="tu-vvod" style="${ctr(197, 392, 52, 46)}background:linear-gradient(#b4b6b8,#6c6f72)"><span class="bt" style="color:#111;font-size:13px">ВВОД</span></div>
+        <div class="btn flat free on" id="tu-b2" style="${ctr(250, 397, 40, 40)}"><span class="bt" style="color:#ff6f86;text-shadow:0 0 8px #ff2a4a;font-size:12px">РУ</span></div>
+        <div style="position:absolute;${ctr(200, 437, 190, 18)}background:linear-gradient(#d2b566,#9c8238);border:2px solid #3a2f10;border-radius:2px;box-sizing:border-box;color:#2a1f05;font:bold 11px/14px Arial;text-align:center;letter-spacing:.6px;white-space:pre">3,20/40/            РУ,РУ</div>
+        <div style="position:absolute;${ctr(290, 372, 9, 9)}border-radius:50%;background:#e8e8e0;box-shadow:0 0 4px #fff"></div>
+        ${tgl('tu-marker', 290, 402, 40, 50, '')}
+        <div style="position:absolute;${ctr(335, 358, 62, 62)}border-radius:50%;background:radial-gradient(#050505,#161718);border:3px solid #26282a;box-shadow:inset 0 0 8px #000"></div>
+        <div class="ipo" id="tu-ipo" title="РУ КАРТОЙ ИПО: click an arrow (hold to repeat) to slide the map, centre = recentre" style="${ctr(335, 358, 48, 48)}"><svg viewBox="0 0 100 100"><defs><linearGradient id="gHex" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef2f5"/><stop offset=".5" stop-color="#97a1aa"/><stop offset="1" stop-color="#d6dce0"/></linearGradient></defs>
+            <polygon points="50,3 91,26 91,74 50,97 9,74 9,26" fill="url(#gHex)" stroke="#4c5156" stroke-width="3"/>
+            <circle cx="50" cy="50" r="31" fill="none" stroke="#6a7279" stroke-width="2"/>
+            <path d="M50,50 V24 M50,50 V76 M50,50 H24 M50,50 H76" stroke="#111" stroke-width="5" stroke-linecap="round" fill="none"/>
+            <path d="M50,12 L59,27 H41Z M50,88 L59,73 H41Z M12,50 L27,41 V59Z M88,50 L73,41 V59Z" fill="#111"/><circle cx="50" cy="50" r="6" fill="#111"/></svg></div>
+        ${rl('tu-red', 338, 405, 22, R, 'free')}
+        <div class="btn flat" id="tu-rdr" title="РЛС: radar mode (ВВОД = range)" style="${ctr(378, 196, 38, 26)}"><span class="bt" style="font-size:11px">РЛС</span></div>
+        ${L('ПУ', 62, 16, 'xs')}${L('С', 62, 34, 'xs')}
+        ${L('КАДР', 34, 90, 'sm')}
+        ${lampNums}
+        ${L('ЛАМПА', 338, 96, 'sm', WH, 'transform:translate(-50%,-50%) rotate(-6deg)')}
+        ${L('ЯРКОСТЬ', 388, 128, 'xs', WH, 'transform:translate(-50%,-50%) rotate(90deg)')}
+        ${L('ПОДСВЕТ', 12, 262, 'xs', WH, 'transform:translate(-50%,-50%) rotate(-90deg)')}
+        ${L('0', 30, 322, 'xs')}
+        ${L('КОНТР', 36, 352, 'xs')}${L('НУ', 28, 369, 'xs')}${L('МС', 72, 346, 'xs')}${L('▲', 72, 361, 'xs')}${L('РУ', 102, 356, 'xs')}${L('СП', 120, 371, 'xs')}${L('КАРТА', 68, 430, 'sm')}
+        ${L('МАРКЕР', 293, 352, 'xs')}
+        ${L('РУ', 335, 307, 'xs')}${L('КАРТОЙ', 335, 320, 'xs')}${L('ИПО', 335, 333, 'xs')}
+        ${L('НВ', 366, 388, 'xs')}${L('→', 322, 437, 'xs')}`;
+
+        // ---------------------------------------------------- B: КУРС / declination panel (450 x 527)
+        const cc = [155, 395];
+        const crsPos = [['ОТКЛ', 113, 426], ['Кпр1', 110, 413], ['Кпр2', 107, 391], ['Кпр3', 110, 367], ['Кпр зад', 121, 355],
+                        ['МК1', 156, 351], ['МК2', 180, 353], ['МК3', 198, 367], ['ИК', 197, 392], ['Кпнп1', 200, 414], ['Кпнп2', 191, 426]];
+        const crsAng = crsPos.map(([, x, y]) => Math.round(Math.atan2(x - cc[0], -(y - cc[1])) * 180 / Math.PI));
+        const crsLabs = crsPos.map(([t, x, y]) => L(t, x, y, 'xs', WH, 'font-size:10px;font-weight:600')).join('');
+        const crsDots = crsPos.map(([, x, y]) => { const a = Math.atan2(x - cc[0], -(y - cc[1])); return `<circle cx="${(cc[0] + 35 * Math.sin(a)).toFixed(1)}" cy="${(cc[1] - 35 * Math.cos(a)).toFixed(1)}" r="1.7" fill="#f1f1ea"/>`; }).join('');
+        const B = `${svgWrap(450, 527, `
+            <rect x="80" y="210" width="295" height="285" rx="6" fill="#0b0c0d" stroke="#050607" stroke-width="3"/>
+            <rect x="83" y="213" width="289" height="279" rx="4" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="1.5"/>
+            <path d="M268,222 V484" stroke="#f1f1ea" stroke-width="2"/>
+            <rect x="158" y="277" width="92" height="58" rx="5" fill="#0d0e0f" stroke="#6b7076" stroke-width="3"/>
+            <rect x="285" y="289" width="74" height="40" rx="4" fill="#0d0e0f" stroke="#6b7076" stroke-width="3"/>
+            <rect x="119" y="438" width="62" height="56" rx="5" fill="#111213" stroke="#5a5e63" stroke-width="2.5"/>
+            ${[[163, 282], [245, 282], [163, 330], [245, 330], [290, 294], [354, 294], [290, 324], [354, 324]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.3" fill="#8a8f95"/>`).join('')}
+            ${crsDots}
+            ${bolt(143, 200)}${bolt(233, 200)}${bolt(320, 200)}${bolt(405, 255)}
+            ${screw(92, 222, 6)}${screw(362, 222, 6)}${screw(92, 484, 6)}${screw(362, 484, 6)}
+            <path d="M298,364 Q322,342 346,364" fill="none" stroke="#f1f1ea" stroke-width="2.5" stroke-linecap="round"/>
+            <path d="M296,367 l10,-3 l-4,9z M348,367 l-10,-3 l4,9z" fill="#f1f1ea"/>`)}
+        ${ann('tu-a1', '', 82, 62, 66, 28)}${ann('tu-a1b', 'ОТКАЗ<br>ЦВМ', 178, 62, 116, 28)}
+        ${ann('tu-a2', '', 82, 95, 66, 28)}${ann('tu-a2b', 'НЕТ ВВ<br>РУМБ', 178, 95, 116, 28)}
+        ${ann('tu-a3', '', 82, 128, 66, 28)}${ann('tu-a3b', '', 178, 128, 116, 28)}
+        <div style="position:absolute;${ctr(180, 161, 120, 30)}background:#0a0a0a;border:2px solid #000;border-radius:3px;box-sizing:border-box;box-shadow:0 0 0 2px rgba(0,0,0,.4)"></div>
+        <div style="position:absolute;${ctr(75, 161, 76, 22)}background:#0b0b0b;border-radius:2px"></div>
+        ${tgl('tu-marsh', 75, 184, 110, 44, 'h blue')}
+        <div style="position:absolute;${ctr(372, 80, 86, 86)}border-radius:50%;box-sizing:border-box;background:radial-gradient(#1a1a1a,#050505);border:6px solid #0d0d0d;box-shadow:0 0 0 2px #2a2d2f,inset 0 0 10px #000"></div>
+        <div style="position:absolute;${ctr(372, 80, 60, 3)}background:#e03a2a;box-shadow:0 0 4px #e03a2a"></div>
+        ${disp('tu-kurs', 204, 306, 74, 34, 'paper split drum')}
+        ${selk('tu-crssel', 155, 395, 66, 'bat', crsAng, 6)}
+        <div class="btn flat" id="btn-sync" style="${ctr(150, 466, 52, 44)}background:linear-gradient(#fff3a0,#ecc92f 55%,#caa21a);border-radius:5px;border-color:#2a2410;box-shadow:inset 0 2px 3px rgba(255,255,255,.6),inset 0 -3px 5px rgba(0,0,0,.25),0 2px 4px #000"><span class="bt" style="color:#1a1a1a;font-size:11px;line-height:1.1;white-space:normal">СОГЛАС.<br>Кпр</span></div>
+        ${disp('disp-crsR', 322, 309, 62, 28, 'dec')}
+        ${knob('wrap-crsR', 322, 400, 62, svgFlute('crsR'))}
+        <div class="lcap free" id="tu-2n" style="${ctr(343, 472, 28, 28)}"></div>
+        ${L('АЗИМУТ', 372, 55, 'xs', WH, 'font-size:9px')}${L('ГРАД', 372, 106, 'xs', WH, 'font-size:9px')}
+        ${L('◄', 342, 80, 'xs', WH, 'font-size:9px')}${L('►', 402, 80, 'xs', WH, 'font-size:9px')}
+        ${L('000', 372, 80, 'sm', '#ffffff', 'font-size:17px;text-shadow:0 0 3px #000,0 0 6px #000;letter-spacing:1px').replace('class="lab sm"', 'id="tu-az-t" class="lab sm"')}
+        ${L('МАРШ.', 56, 161, 'xs', WH, 'font-size:10px')}${L('АЭР.', 96, 161, 'xs', WH, 'font-size:10px')}
+        ${L('КУРС', 124, 313, '', WH, 'font-size:19px')}
+        ${crsLabs}
+        ${L('МАГНИТНОЕ', 322, 245, 'xs', WH, 'font-size:12px')}${L('СКЛОНЕНИЕ', 322, 260, 'xs', WH, 'font-size:12px')}
+        ${L('−', 297, 280, 'sm')}${L('+', 347, 280, 'sm')}
+        ${L('−', 296, 378, 'sm')}${L('+', 349, 378, 'sm')}
+        ${L('2н', 343, 492, 'xs', 'var(--txt)', 'font-size:10px')}`;
+
+        // ---------------------------------------------------- C: autopilot columns (380 x 450)
+        const C = `${svgWrap(380, 450, `
+            <rect x="1.5" y="1.5" width="377" height="447" rx="10" fill="#0d0e0f" stroke="#07090a" stroke-width="3"/>
+            <path d="M128,14 V310 M253,14 V310" stroke="#e8e8e0" stroke-width="2" opacity=".55"/>
+            ${screw(14, 14, 7)}${screw(366, 14, 7)}${screw(14, 436, 7)}${screw(366, 436, 7)}`)}
+        ${L('СКОРОСТЬ', 64, 30, 'xs')}${L('ВЫСОТА', 190, 30, 'xs')}${L('ВЕРТ. СК.', 316, 30, 'xs')}
+        ${disp('disp-ias', 64, 70, 100, 44)}${disp('disp-alt', 190, 70, 118, 44)}${disp('disp-vs', 316, 70, 110, 44)}
+        ${knob('wrap-ias', 64, 170, 84, svgSpeed)}${knob('wrap-alt', 190, 170, 84, svgAlt)}${knob('wrap-vs', 316, 170, 84, svgRound('vs', true, false))}
+        ${rl('btn-speed', 64, 262, 44, AM)}${rl('btn-althld', 190, 262, 44, AM)}${rl('btn-vs', 316, 262, 44, AM)}
+        ${L('ДЕРЖ', 64, 296, 'xs')}${L('ДЕРЖ', 190, 296, 'xs')}${L('ДЕРЖ', 316, 296, 'xs')}
+        ${rl('btn-cmda', 56, 350, 40, R)}${rl('btn-athr', 324, 350, 40, G)}
+        ${L('АП', 56, 386, 'sm')}${L('АТ', 324, 386, 'sm')}
+        ${disp('disp-hdg2', 144, 300, 56, 22, 'drum dsm')}
+        ${knob('wrap-hdg', 150, 346, 60, svgRound('hdg', true, false))}
+        ${rl('btn-hdghold', 226, 346, 28, G)}
+        ${L('ЗАДАНИЕ КУРСА', 150, 384, 'xs', WH, 'font-size:10px')}${L('ДЕРЖ', 226, 370, 'xs', WH, 'font-size:10px')}
+        <div class="fdsw" id="fd-L" style="${ctr(190, 416, 34, 46)}"><i class="lv"></i></div>
+        ${L('ПД', 190, 443, 'xs')}`;
+
+        return sec(0, 0, 1335, 340, TOP) + sec(25, 380, 400, 450, A) + sec(455, 350, 450, 527, B) + sec(930, 370, 380, 450, C);
+    }
+
+    // ====================================================== LAYOUT: A350 FCU
+    function buildA350() {
+        const BL = '#cfe4ff';
+        const labC = (t, x, y, cls = 'xs', c = BL) => `<div class="lab ${cls}" style="left:${x}px;top:${y}px;color:${c}">${t}</div>`;
+        const cream = (id, ring, star) => {
+            let pts = '';
+            if (star) for (let i = 0; i < 32; i++) {
+                const a = i * 360 / 32 * Math.PI / 180, r = i % 2 ? 40 : 49;
+                pts += `${(50 + r * Math.sin(a)).toFixed(1)},${(50 - r * Math.cos(a)).toFixed(1)} `;
+            }
+            return `<svg viewBox="0 0 100 100"><defs>
+                <radialGradient id="gCm${id}" cx="38%" cy="30%" r="80%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient></defs>
+                ${star ? `<polygon points="${pts}" fill="none" stroke="#f1f1f1" stroke-width="2" stroke-linejoin="round"/>` : ''}
+                ${ring ? '<circle cx="50" cy="50" r="47" fill="#0f1114" stroke="#f1f1f1" stroke-width="3"/>' : ''}
+                <g id="dial-${id}" class="rot"><circle cx="50" cy="50" r="${star ? 31 : 36}" fill="url(#gCm${id})" stroke="#7a7566" stroke-width="1.5"/>
+                <circle cx="50" cy="50" r="${star ? 22 : 26}" fill="none" stroke="rgba(0,0,0,.12)" stroke-width="1.5"/>
+                <rect x="48.5" y="${star ? 22 : 17}" width="3" height="8" rx="1.5" fill="#8a8574"/></g></svg>`;
+        };
+        const ab = (id, cx, cy) => btn(id, '▲', cx, cy, 46, 40, 'ab');
+        const st = svgWrap(720, 300, `
+            <rect x="33" y="82" width="257" height="60" rx="4" fill="#05070a" stroke="#1b2230" stroke-width="3"/>
+            <rect x="412" y="82" width="257" height="60" rx="4" fill="#05070a" stroke="#1b2230" stroke-width="3"/>
+            <path class="ln" style="stroke-width:1.5;opacity:.5" d="M292,150 V288 M416,150 V288"/>
+            ${arc(618, 207, 50, -130, -50)}
+            ${screw(684, 42, 8)}${screw(158, 262, 7)}${screw(308, 268, 7)}${screw(544, 262, 7)}`);
+        const labels = [
+            lab('MACH', 48, 47, 'xs'), lab('SPD', 122, 47, 'xs'), lab('TRUE', 190, 47, 'xs'), lab('MAG', 268, 47, 'xs'),
+            lab('HDG', 330, 40, 'xs'), lab('V/S', 372, 40, 'xs'), lab('TRK', 322, 94, 'xs'), lab('FPA', 376, 94, 'xs'),
+            lab('METER', 512, 47, 'xs'),
+            labC('MACH SPD', 78, 92), labC('TRUE HDG TRK', 215, 92), labC('ALT', 470, 92), labC('FPA V/S', 610, 92),
+            labC('KT', 160, 126, 'sm', '#fff'), labC('°', 274, 118, 'sm', '#fff'),
+            lab('AP1', 349, 111, 'xs'), lab('AP2', 322, 178, 'xs'), lab('A/THR', 381, 178, 'xs'), lab('APPR', 349, 244, 'xs'),
+            lab('100', 446, 158, 'xs'), lab('1000', 500, 158, 'xs'),
+            lab('UP', 580, 172, 'xs'), lab('DN', 580, 238, 'xs')
+        ].join('');
+        return `${st}${labels}
+        ${rbtn('btn-spdmach', 82, 47, 30)}${rbtn('btn-truemag', 230, 47, 30)}${rbtn('btn-hdgtrk', 349, 68, 34)}${rbtn('btn-metric', 472, 47, 30)}
+        ${disp('disp-ias', 110, 123, 104, 38, 'lcd s2')}
+        ${disp('disp-hdg', 232, 123, 108, 38, 'lcd s2')}
+        ${disp('disp-alt', 475, 123, 126, 38, 'lcd s2')}
+        ${disp('disp-vs', 605, 123, 124, 38, 'lcd s2')}
+        ${knob('wrap-ias', 88, 203, 76, cream('ias', true, false))}
+        ${knob('wrap-hdg', 228, 203, 92, cream('hdg', false, true))}
+        ${knob('wrap-alt', 473, 203, 88, cream('alt', true, false))}
+        ${knob('wrap-vs', 618, 207, 66, cream('vs', false, false))}
+        ${ab('btn-cmda', 349, 133)}${ab('btn-cmdb', 322, 203)}${ab('btn-athr', 381, 203)}${ab('btn-app', 349, 267)}
+        ${ab('btn-hdghold', 230, 271)}${ab('btn-althld', 471, 271)}${ab('btn-vs', 620, 271)}`;
+    }
+
+    const LAYOUTS = {
+        concorde: { name: 'concorde', drum: true, W: 800, H: 215, scale: 1.30, iasW: 3, vsStyle: 'blank',  build: buildConcorde },
+        md11:     { name: 'md11', W: 600, H: 190, scale: 1.60, iasW: 3, vsStyle: 'signed', banks: [null, 5, 10, 15, 20, 25], bankAngles: [0, 60, 120, 180, 240, 300], bankDefault: 0, capR: 0.5, build: buildMD11 },
+        b737:   { name: 'b737',   W: 1592, H: 253, scale: 0.72, iasW: 4, vsStyle: 'signed', banks: [10, 15, 20, 25, 30], bankAngles: [-55, -27.5, 0, 27.5, 55], bankDefault: 4, capR: 0.5, build: build737 },
+        b747:   { name: 'b747', drum: true,   W: 1480, H: 266, scale: 0.80, iasW: 3, vsStyle: 'blank',  banks: [null, 5, 10, 15, 20, 25], bankAngles: [-90, -60, -30, 0, 30, 60], bankDefault: 0, capR: 0.56, build: build747 },
+        airbus: { name: 'airbus', W: 810,  H: 228, scale: 1.30, iasW: 3, vsStyle: 'signed',  build: buildAirbus },
+        tu144: { name: 'tu144', drum: true, W: 1335, H: 910, scale: 0.6, iasW: 3, vsStyle: 'signed', build: buildTu144 },
+        a350: { name: 'a350', W: 720, H: 300, scale: 1.30, iasW: 3, vsStyle: 'signed', build: buildA350 },
+        antonov: { name: 'antonov', drum: true, W: 1400, H: 380, scale: 0.72, iasW: 3, vsStyle: 'signed',  build: buildAntonov }
+    };
+
+    // ------------------------------------------------ AIRCRAFT PANEL COLOURS
+    const th = o => Object.assign({ layout: 'b737', dtype: 'led', face: '#17181a' }, o);
+
+    const THEMES = {
+        AIRBUS:         th({ layout: 'airbus', bg: '#4f5c67', border: '#23292e', txt: '#eef2f5', disp: '#f4f4f2', k1: '#cfd3d8', k2: '#7a8189' }),
+        AIRBUS350:      th({ layout: 'a350', bg: '#4a5a72', border: '#1b2230', txt: '#eef2f7', disp: '#ffffff', k1: '#f6f1dd', k2: '#bcb59d' }),
+        BOEING_NG:      th({ bg: '#575b5f', border: '#26282a', txt: '#f3f3f3', disp: '#f6f6f6', k1: '#a7a9ab', k2: '#5a5d60' }),
+        BOEING_WIDE:    th({ layout: 'b747', dtype: 'led', bg: '#8c877b', border: '#2f2c27', txt: '#f5f3ee', disp: '#f7f7f4', k1: '#f2ecd8', k2: '#a8a08a' }),
+        BOEING_BROWN:   th({ layout: 'b747', dtype: 'drum', bg: '#6d5a4a', border: '#2a2018', txt: '#ece4d8', disp: '#f2f2f2', k1: '#f1ebd8', k2: '#a69e88' }),
+        BOEING_TAN:     th({ layout: 'b747', dtype: 'drum', bg: '#a48d79', border: '#3b3025', txt: '#f6f0e8', disp: '#f2f2f2', k1: '#f4eedb', k2: '#aba38c' }),
+        BOEING_CLASSIC: th({ bg: '#6a7463', border: '#2a2f26', txt: '#fbfbf4', disp: '#ff8a2a', k1: '#a3ab9b', k2: '#575f50' }),
+        MD_DC:          th({ layout: 'md11', bg: '#6a665c', border: '#2b2926', txt: '#f2efe6', disp: '#ffa530', k1: '#a8a49a', k2: '#59564e' }),
+        CONCORDE:       th({ layout: 'concorde', dtype: 'drum', bg: '#30363b', border: '#08080a', txt: '#e8e6df', disp: '#f4f1e6', k1: '#6e6e70', k2: '#2c2c2e' }),
+        ANTONOV:        th({ layout: 'antonov', dtype: 'drum', bg: '#161b1e', border: '#050607', txt: '#eea67c', disp: '#f2f2f2', k1: '#6a7075', k2: '#1a1d20' }),
+        TU144:          th({ layout: 'tu144', dtype: 'drum', bg: '#1f9fae', border: '#0b4650', txt: '#0a1f21', disp: '#f2f2f2', k1: '#5a5d60', k2: '#141516' }),
+        SOVIET_TEAL:    th({ bg: '#8fb2a6', border: '#3a554d', txt: '#10211c', disp: '#ff6a2a', k1: '#aab8b3', k2: '#55635e' }),
+        SOVIET_FIGHTER: th({ bg: '#5b8e93', border: '#243d41', txt: '#08191b', disp: '#9dff6a', k1: '#9bb7ba', k2: '#4a6568' }),
+        MIL_DARK:       th({ bg: '#33383e', border: '#141619', txt: '#d9dde0', disp: '#7dff6a', k1: '#7d838a', k2: '#3c4147' }),
+        MIL_BLACK:      th({ bg: '#1f2124', border: '#09090a', txt: '#cdd3d6', disp: '#5dff8a', k1: '#686e73', k2: '#2a2d30' }),
+        HELI:           th({ bg: '#3b4045', border: '#1a1d20', txt: '#dfe3e6', disp: '#ffb347', k1: '#80868c', k2: '#40454a' }),
+        GA_TAN:         th({ bg: '#8d7e69', border: '#3a3226', txt: '#17120c', disp: '#ff8a2a', k1: '#b3a794', k2: '#6a5e4d' }),
+        GA_GLASS:       th({ bg: '#2a2d32', border: '#0e1013', txt: '#e6e9ec', disp: '#f3f3f3', k1: '#767b82', k2: '#363a3f' }),
+        REGIONAL_GREY:  th({ bg: '#5b646c', border: '#292e33', txt: '#f1f4f6', disp: '#ffc15a', k1: '#9ca3a9', k2: '#4f565c' }),
+        EMBRAER:        th({ bg: '#3d474f', border: '#191f24', txt: '#eaf0f3', disp: '#c8ffd9', k1: '#8b949a', k2: '#444c52' })
+    };
+
+    THEMES.MD11 = th({ layout: 'md11', bg: '#555c62', border: '#202427', txt: '#e6eaed', disp: '#f4f4f4', k1: '#e3e6ea', k2: '#80878f' });
+    THEMES.DEFAULT = THEMES.BOEING_NG;
+
+    const THEME_RULES = [
+        [/\btu[- ]?144|concordski/, 'TU144'],
+        [/\ban[- ]?(124|225)\b|ruslan|mriya/, 'ANTONOV'],
+        [/concorde/, 'CONCORDE'],
+        [/\ban[- ]?(12[0-9]|22[0-9]|7[0-9]|2|3|26|32|148)\b|antonov|ilyushin|\bil[- ]?\d|tupolev|\btu[- ]?\d|\byak[- ]?\d/, 'SOVIET_TEAL'],
+        [/\bsu[- ]?\d|sukhoi|\bmig[- ]?\d/, 'SOVIET_FIGHTER'],
+        [/a350|a35k|a359|a351/, 'AIRBUS350'],
+        [/a220|a318|a319|a320|a321|a330|a340|a350|a380|a400|airbus|\bbd-500/, 'AIRBUS'],
+        [/747-?8|777|787|dreamliner/, 'BOEING_WIDE'],
+        [/737-?(100|200)|727|720|707|\bdc-?[89]\b|\bmd-?8\d/, 'BOEING_CLASSIC'],
+        [/757|767/, 'BOEING_TAN'],
+        [/747/, 'BOEING_BROWN'],
+        [/737|boeing|\b7[0-9]7\b/, 'BOEING_NG'],
+        [/\bmd-?11/, 'MD11'],
+        [/\bdc-?10|\bmd-?1[0-9]|\bmd-?9/, 'MD_DC'],
+        [/\bf-?14\b|\bf-?22\b|\bf-?35\b|\bsr-?71\b|\bb-?2\b|rafale|\bf-?117\b|\bf-?4\b|harrier|tornado|gripen|typhoon|eurofighter/, 'MIL_BLACK'],
+        [/\bf-?15\b|\bf-?16\b|f\/a-?18|\bf-?18\b|\ba-?10\b|thunderbolt|mirage|\bhawk\b|\bt-?38\b|\bt-?45\b|\bc-?130\b|\bc-?17\b|\bkc-?\d+|\bb-?52\b|\bb-?1\b/, 'MIL_DARK'],
+        [/helicopter|\baw\d|agusta|\bbell\b|\buh-?\d|\bch-?\d|apache|black ?hawk|robinson|\br22\b|\br44\b|eurocopter|\bec-?\d|osprey|\bv-?22\b|\bmi-?\d/, 'HELI'],
+        [/embraer|\berj|\be1[79]\d|\be-?jet|\bemb-?1[0-9]{2}|phenom|legacy|praetor/, 'EMBRAER'],
+        [/\batr|\bcrj|dash ?8|q400|dhc|saab|fokker|bae ?146|avro|jetstream/, 'REGIONAL_GREY'],
+        [/cirrus|diamond|\bda-?\d|beech|bonanza|king ?air|\btbm|pilatus|\bpc-?12|citation|learjet|gulfstream|challenger/, 'GA_GLASS'],
+        [/cessna|piper|\bc-?1[0-9]{2}\b|\bpa-?\d|cherokee|warrior|archer|seneca|mooney|aeronca|stearman|champ|taylorcraft|\brobin/, 'GA_TAN']
+    ];
+
+    // ------------------------------------------------------------ DOM setup
+    const container = document.createElement('div');
+    container.id = 'geofs-mcp-container';
+    container.innerHTML = '<div id="mcp-stage"></div>';
+    document.body.appendChild(container);
+    const stage = $('mcp-stage');
+
+    // toggle button: docked into the GeoFS bottom bar (falls back to a floating tab)
+    const tab = document.createElement('button');
+    tab.id = 'geofs-mcp-tab';
+    tab.className = 'mdl-button mdl-js-button geofs-f-standard-ui mcp-toggle-tab';
+    tab.textContent = '🎛️ MCP PANEL';
+    tab.addEventListener('click', () => tab.blur());   // don't keep keyboard focus
+    function dockTab() {
+        const bar = document.querySelector('.geofs-ui-bottom');
+        if (bar) {
+            if (tab.parentNode !== bar) bar.appendChild(tab);
+            tab.classList.remove('floating');
+        } else {
+            if (!tab.parentNode) document.body.appendChild(tab);
+            tab.classList.add('floating');
+        }
+    }
+    dockTab();
+    setInterval(dockTab, 2000);   // re-dock if GeoFS rebuilds its bar
+
+    let curTheme = null, layout = LAYOUTS.b737;
+
+    function updateSize() {
+        const s = layout.scale * scaleMul;
+        container.style.width = (W * s) + 'px';
+        container.style.height = (H * s) + 'px';
+        stage.style.transform = `scale(${s})`;
+    }
+
+    tab.addEventListener('click', () => {
+        container.style.display = container.style.display === 'block' ? 'none' : 'block';
+    });
+
+    // right-click the tab: toggle "hide buttons GeoFS can't do"
+    tab.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        OPT.hideInop = !OPT.hideInop;
+        try { localStorage.setItem('geofs-mcp-hide-inop', OPT.hideInop ? '1' : '0'); } catch (err) {}
+        updateTabText();
+        buildLayout(curTheme.layout);
+    });
+
+    // drag the panel by its background
+    let isDraggingPanel = false, dragStartX = 0, dragStartY = 0;
+    container.addEventListener('mousedown', e => {
+        if (e.target.closest('.btn,.rbtn,.rl,.scope,.disp,.knob,.vsw,.fdsw,.rsw,.atsw,.tsw,.afs,.afbox,.disengage,.ann,.tgl,.selk,.rk,.rb,.sw,.ipo')) return;
+        isDraggingPanel = true;
+        dragStartX = e.clientX - container.offsetLeft;
+        dragStartY = e.clientY - container.offsetTop;
+        e.preventDefault();
+    });
+    window.addEventListener('mousemove', e => {
+        if (!isDraggingPanel) return;
+        container.style.transform = 'none';
+        container.style.left = (e.clientX - dragStartX) + 'px';
+        container.style.top = (e.clientY - dragStartY) + 'px';
+        container.style.bottom = 'auto';
+    });
+    window.addEventListener('mouseup', () => { isDraggingPanel = false; });
+
+    // ---------------------------------------------------------------- values
+    const values = { ias: 250, hdg: 270, vs: 0, alt: 5000, crs: 0 };
+    const STEP = { ias: 1, hdg: 1, crs: 1, vs: 100, alt: 100 };
+    const rot = { ias: 0, hdg: 0, crs: 0, alt: 0, vs: 0 };
+    const lastInteractionTime = { ias: 0, hdg: 0, vs: 0, alt: 0, crs: 0 };
+    const modeOf = { ias: 'speed', hdg: 'heading', vs: 'verticalSpeed', alt: 'altitude' };
+    let lastSpeedMode = null, atLockUntil = 0;
+    let bankIdx = 0, atOn = false, fdOn = true, apChannel = 'A', atAngle = 180;
+    const localLit = {};
+
+    // 737 extras: C/O (knots <-> Mach), N1 mode, CWS A/B
+    let coMach = false, cws = null;
+    const n1 = { on: false }, N1_LIMIT = 0.95;
+    function machPerKt() {
+        try {
+            const v = geofs.animation.values, k = Number(v.kias), m = Number(v.mach);
+            if (k > 40 && m > 0.02) return m / k;
+        } catch (e) {}
+        return 1 / 661;
+    }
+
+    const dispIds = { ias: ['disp-ias'], hdg: ['disp-hdg', 'disp-hdg2'], alt: ['disp-alt', 'disp-alt2'], vs: ['disp-vs'], crs: ['disp-crsL', 'disp-crsR'] };
+    const dialIds = { ias: ['dial-ias'], hdg: ['dial-hdg', 'dial-hdg2'], alt: ['dial-alt'], crs: ['dial-crsL', 'dial-crsR'] };
+    const isDrum = () => !!curTheme && curTheme.dtype === 'drum';
+
+    function fmt(p) {
+        const v = values[p];
+        switch (p) {
+            case 'ias':
+                if (coMach && layout.name === 'b737')
+                    return (v * machPerKt()).toFixed(2).replace(/^0/, '').padStart(layout.iasW, ' ').slice(-layout.iasW);
+                return String(Math.round(v)).padStart(layout.iasW, (layout.name === 'tu144' && isDrum()) ? '0' : ' ').slice(-layout.iasW);
+            case 'hdg':
+            case 'crs': return String(v).padStart(3, '0');
+            case 'alt': return String(v).padStart(5, isDrum() ? '0' : ' ').slice(-5);
+            case 'vs':
+                if (layout.vsStyle === 'blank') return v === 0 ? '     ' : (v < 0 ? '-' : ' ') + String(Math.abs(v)).padStart(4, ' ');
+                return (v < 0 ? '-' : '+') + String(Math.abs(v)).padStart(4, '0');
+        }
+        return '';
+    }
+
+    function renderDisp(p) {
+        const t = fmt(p), gdrum = isDrum();
+        (dispIds[p] || []).forEach(id => {
+            const e = $(id);
+            if (!e) return;
+            const drum = gdrum && !e.classList.contains('led');
+            const key = (drum ? 'D' : 'L') + t;
+            if (e.dataset.t === key) return;
+            e.dataset.t = key;
+            if (layout.drum) e.classList.toggle('drum', drum);
+            e.innerHTML = (drum && layout.drum)
+                ? `<div class="dr">${[...t].map(c => `<span>${c === ' ' ? '' : c}</span>`).join('')}</div>`
+                : [...t].map(digit).join('');
+        });
+    }
+
+    function updateDisplay(p, diff = 0) {
+        renderDisp(p);
+        rot[p] += diff / STEP[p] * 12;
+        if (p === 'vs') {
+            const w = $('vs-wheel');
+            if (w) w.style.backgroundPositionY = (-rot.vs / 3) + 'px';
+            const g = $('dial-vs');
+            if (g) g.style.transform = `rotate(${rot.vs}deg)`;
+        } else {
+            (dialIds[p] || []).forEach(id => {
+                const g = $(id);
+                if (g) g.style.transform = `rotate(${rot[p]}deg)`;
+            });
+        }
+    }
+
+    function setBank(i, user) {
+        if (!layout.banks) return;
+        bankIdx = Math.min(layout.banks.length - 1, Math.max(0, i));
+        if (user) bankTouched = true;
+        const g = $('dial-bank');
+        if (g) g.style.transform = `rotate(${layout.bankAngles[bankIdx]}deg)`;
+        const k = $('wrap-hdg');
+        if (k) k.title = 'Bank limit: ' + (layout.banks[bankIdx] === null ? 'AUTO' : layout.banks[bankIdx] + '°') +
+            '  (click the outer ring, shift+wheel or right-click to change)';
+        applyBankLimit();
+    }
+
+    function changeValue(param, amount) {
+        // in C/O (Mach) mode on the 737, one click = about 0.01 Mach
+        if (param === 'ias' && coMach && layout.name === 'b737')
+            amount = Math.sign(amount) * Math.max(1, Math.round(0.01 / machPerKt())) * Math.max(1, Math.round(Math.abs(amount) / STEP.ias));
+        if (param === 'hdg' && lnav.on) stopLNAV();
+        if (param === 'vs' && flch.on) stopFLCH(false);
+        const oldVal = values[param];
+        let val = oldVal + amount;
+        if (param === 'ias') val = Math.max(val, 0);
+        else if (param === 'hdg' || param === 'crs') val = (val % 360 + 360) % 360;
+        else if (param === 'vs') val = Math.min(Math.max(val, -6000), 6000);
+        else if (param === 'alt') val = Math.min(Math.max(val, 0), 60000);
+
+        let diff = val - oldVal;
+        if (param === 'hdg' || param === 'crs') {
+            if (diff > 180) diff -= 360;
+            if (diff < -180) diff += 360;
+        }
+        values[param] = val;
+        lastInteractionTime[param] = Date.now();
+        updateDisplay(param, diff);
+        if (param !== 'crs') pushValuesToGeoFS();
+    }
+
+    // ------------------------------------------------------------ OPTIONS
+    const OPT = { hideInop: false };
+    try { OPT.hideInop = localStorage.getItem('geofs-mcp-hide-inop') === '1'; } catch (e) {}
+
+    function updateTabText() {
+        tab.textContent = '🎛️ MCP PANEL' + (OPT.hideInop ? ' · active buttons only' : '');
+    }
+
+    // ---------------------------------------------------------- BANK LIMIT
+    let bankTouched = false, bankDef = null, bankOrig = null;
+    function applyBankLimit() {
+        if (!bankTouched || !layout.banks) return;
+        try {
+            if (typeof geofs === 'undefined' || !geofs.autopilot) return;
+            const def = geofs.autopilot.definition;
+            if (!def || typeof def.maxBankAngle !== 'number') return;
+            if (bankDef !== def) { bankDef = def; bankOrig = def.maxBankAngle; }
+            const deg = layout.banks[bankIdx];
+            const want = (deg === null || deg === undefined) ? bankOrig : deg;
+            if (def.maxBankAngle !== want) def.maxBankAngle = want;
+        } catch (e) {}
+    }
+
+    // ------------------------------------- real functions for some buttons
+    const flch = { on: false }, lnav = { on: false, idx: 0 };
+    const FLCH_IDS = ['btn-lvlchg', 'btn-flch'], LNAV_IDS = ['btn-lnav', 'btn-nav'];
+    const apOn = () => !!(typeof geofs !== 'undefined' && geofs.autopilot && geofs.autopilot.on);
+    const apModes = () => (typeof geofs !== 'undefined' && geofs.autopilot && geofs.autopilot.modes) || {};
+
+    // ---- GeoFS Autothrottle addon (meatbroc) compatibility ----
+    const atAddon = () => !!(typeof geofs !== 'undefined' && geofs.autothrottle &&
+        typeof geofs.autothrottle.toggle === 'function' && !geofs.autothrottle.error);
+    // is any speed hold active? (addon throttle hold, or the autopilot's own speed mode)
+    function speedHoldNow() {
+        try {
+            const ap = geofs.autopilot, m = (ap && ap.modes) || {};
+            if (!atAddon()) return !!m.speed;
+            return !!(geofs.autothrottle.on || (m.speed && ap.on));
+        } catch (e) { return false; }
+    }
+    // speed value to write into GeoFS (knots, or Mach when the addon / AP is in Mach mode)
+    function apSpd() {
+        try { if (geofs.autopilot.speedMode === 'mach') return Number((values.ias * machPerKt()).toFixed(2)); } catch (e) {}
+        return values.ias;
+    }
+    function toggleSpeedHold(force) {
+        try {
+            const ap = geofs.autopilot, at = geofs.autothrottle;
+            const cur = speedHoldNow(), want = force !== undefined ? !!force : !cur;
+            if (want === cur) return;
+            if (want) {
+                if (ap.on) toggleNativeMode('speed', true);      // AP engaged: use its speed mode
+                else { at.toggle(); pushValuesToGeoFS(); }       // AP off: addon holds the speed
+            } else {
+                if (at.on) at.toggle();
+                if (ap.modes && ap.modes.speed) toggleNativeMode('speed', false);
+            }
+            syncModeButtons();
+        } catch (err) { console.warn('[GeoFS MCP] A/THR notice:', err); }
+    }
+    // the addon and the autopilot exclude each other: carry the A/T hold across when the AP goes on / off
+    let lastApOn = null, bridging = false;
+    function atBridge() {
+        if (bridging || !atAddon()) return;
+        const ap = geofs.autopilot, on = !!ap.on;
+        if (lastApOn === null) { lastApOn = on; return; }
+        if (on === lastApOn) return;
+        lastApOn = on;
+        if (!atOn) return;                               // lever is down: nothing to carry over
+        bridging = true;
+        try {
+            if (on) { if (!(ap.modes && ap.modes.speed) && !n1.on) toggleNativeMode('speed', true); }
+            else if (!geofs.autothrottle.on && !n1.on) { geofs.autothrottle.toggle(); pushValuesToGeoFS(); }
+        } finally { bridging = false; }
+    }
+
+    function getAltFt() {
+        try {
+            const v = geofs.animation.values;
+            if (typeof v.altitude === 'number') return v.altitude;
+            const l = geofs.aircraft.instance.llaLocation;
+            if (l) return l[2] * 3.28084;
+        } catch (e) {}
+        return null;
+    }
+
+    function ownPos() {
+        try {
+            const l = geofs.aircraft.instance.llaLocation;
+            if (l && isFinite(l[0]) && isFinite(l[1])) return { lat: l[0], lon: l[1] };
+        } catch (e) {}
+        return null;
+    }
+    function fpWaypoints() {
+        try {
+            const fp = geofs.flightPlan;
+            const a = fp && (fp.waypointArray || fp.waypoints);
+            return Array.isArray(a) ? a.filter(w => w && isFinite(w.lat) && isFinite(w.lon)) : [];
+        } catch (e) { return []; }
+    }
+    const rad = d => d * Math.PI / 180;
+    function distNm(a, b) {
+        const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+        const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+        return 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(h)));
+    }
+    function bearingDeg(a, b) {
+        const dLon = rad(b.lon - a.lon);
+        const y = Math.sin(dLon) * Math.cos(rad(b.lat));
+        const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(dLon);
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
+
+    function setVal(key, val) {
+        let diff = val - values[key];
+        if (key === 'hdg') { if (diff > 180) diff -= 360; if (diff < -180) diff += 360; }
+        values[key] = val;
+        lastInteractionTime[key] = Date.now();
+        updateDisplay(key, diff);
+    }
+    function flashBad(ids) {
+        ids.forEach(id => {
+            const e = document.getElementById(id);
+            if (!e) return;
+            e.style.outline = '3px solid #ff4a3d';
+            setTimeout(() => { e.style.outline = ''; }, 700);
+        });
+    }
+    function syncRealLamps() {
+        FLCH_IDS.forEach(id => setOn(id, flch.on));
+        LNAV_IDS.forEach(id => setOn(id, lnav.on));
+        setOn('btn-vnav', flch.on && lnav.on);
+    }
+
+    // FLCH / LVL CHG
+    function toggleFLCH() {
+        if (flch.on) { stopFLCH(false); return; }
+        const alt = getAltFt();
+        if (alt === null || typeof geofs === 'undefined' || !geofs.autopilot) { flashBad(FLCH_IDS); return; }
+        flch.on = true;
+        if (!apModes().verticalSpeed) toggleGeoFSMode('verticalSpeed');
+        syncRealLamps();
+        flchStep();
+    }
+    function flchStep() {
+        const alt = getAltFt();
+        if (alt === null) return;
+        const diff = values.alt - alt;
+        if (Math.abs(diff) <= 150) { stopFLCH(true); return; }
+        const rate = Math.min(diff > 0 ? 2500 : 2000, Math.max(500, Math.abs(diff) * 0.8));
+        const vs = Math.sign(diff) * Math.round(rate / 100) * 100;
+        if (values.vs !== vs) {
+            setVal('vs', vs);
+            pushValuesToGeoFS();
+            try { if (typeof geofs.autopilot.setClimbrate === 'function') geofs.autopilot.setClimbrate(vs); } catch (e) {}
+        } else {
+            lastInteractionTime.vs = Date.now();
+        }
+    }
+    function stopFLCH(captured) {
+        if (!flch.on) return;
+        flch.on = false;
+        if (apOn()) {
+            if (apModes().verticalSpeed) toggleGeoFSMode('verticalSpeed');
+            if (captured && !apModes().altitude) toggleGeoFSMode('altitude');
+        }
+        syncRealLamps();
+    }
+
+    // L NAV / NAV
+    function toggleLNAV() {
+        if (lnav.on) { stopLNAV(); return; }
+        const wps = fpWaypoints(), pos = ownPos();
+        if (!wps.length || !pos || typeof geofs === 'undefined' || !geofs.autopilot) { flashBad(LNAV_IDS); return; }
+        let best = 0, bd = Infinity;
+        wps.forEach((w, i) => { const d = distNm(pos, w); if (d < bd) { bd = d; best = i; } });
+        lnav.idx = bd < 1.5 ? best + 1 : best;
+        lnav.on = true;
+        if (!apModes().heading) toggleGeoFSMode('heading');
+        syncRealLamps();
+        lnavStep();
+    }
+    function lnavStep() {
+        const wps = fpWaypoints(), pos = ownPos();
+        const wp = wps[lnav.idx];
+        if (!wp || !pos) { stopLNAV(); return; }
+        if (distNm(pos, wp) < 1.2) { lnav.idx++; return; }
+        const hdg = Math.round(bearingDeg(pos, wp)) % 360;
+        if (values.hdg !== hdg) { setVal('hdg', hdg); pushValuesToGeoFS(); }
+        else lastInteractionTime.hdg = Date.now();
+    }
+    function stopLNAV() {
+        if (!lnav.on) return;
+        lnav.on = false;
+        syncRealLamps();
+    }
+
+    // C/O: IAS window knots <-> Mach
+    function toggleCO() {
+        coMach = !coMach;
+        setOn('btn-co', coMach);
+        renderDisp('ias');
+    }
+
+    // N1: autothrottle holds the climb thrust limit (needs the A/T switch up)
+    function toggleN1() {
+        if (n1.on) { stopN1(); return; }
+        if (!atOn || typeof geofs === 'undefined' || !geofs.autopilot) { flashBad(['btn-n1']); return; }
+        n1.on = true;
+        if (speedHoldNow()) toggleGeoFSMode('speed', false);   // N1 and SPEED are exclusive
+        setOn('btn-n1', true);
+    }
+    function stopN1() { n1.on = false; setOn('btn-n1', false); }
+    function n1Tick() {
+        if (!n1.on) return;
+        if (!atOn || speedHoldNow()) { stopN1(); return; }
+        try { geofs.controls.throttle = N1_LIMIT; } catch (e) {}
+    }
+
+    // V NAV: L NAV + level change toward the MCP altitude
+    function toggleVNAV() {
+        if (lnav.on && flch.on) { stopLNAV(); stopFLCH(false); }
+        else {
+            if (!lnav.on) toggleLNAV();
+            if (!flch.on) toggleFLCH();
+        }
+        syncRealLamps();
+    }
+
+    // CWS A/B: capture current heading + vertical speed and hold them
+    function engageCWS(ch) {
+        const id = 'btn-cws' + ch.toLowerCase();
+        const hdg = getPlaneHeading();
+        if (typeof geofs === 'undefined' || !geofs.autopilot || hdg === null) { flashBad([id]); return; }
+        let vs = 0;
+        try { vs = Math.round(Number(geofs.animation.values.verticalSpeed) / 100) * 100 || 0; } catch (e) {}
+        cws = ch; apChannel = ch;
+        stopFLCH(false); stopLNAV();
+        setVal('hdg', Math.round(hdg) % 360);
+        setVal('vs', Math.max(-6000, Math.min(6000, vs)));
+        pushValuesToGeoFS();
+        if (!apModes().heading) toggleGeoFSMode('heading');
+        if (!apModes().verticalSpeed) toggleGeoFSMode('verticalSpeed');
+        if (apModes().altitude) toggleGeoFSMode('altitude');
+        syncModeButtons();
+    }
+
+    function navTick() {
+        if (!flch.on && !lnav.on) return;
+        if (!apOn()) { flch.on = false; lnav.on = false; syncRealLamps(); return; }
+        if (flch.on) flchStep();
+        if (lnav.on) lnavStep();
+    }
+
+    // SPD INTV / ALT INTV
+    function toggleIntv(kind) {
+        if (kind === 'spd') { STEP.ias = STEP.ias === 1 ? 10 : 1; setOn('btn-spdintv', STEP.ias > 1); }
+        else { STEP.alt = STEP.alt === 100 ? 1000 : 100; setOn('btn-altintv', STEP.alt > 100); }
+    }
+
+    const INOP = ['btn-vorloc', 'btn-app', 'btn-loc', 'btn-thr', 'btn-exped',
+                  'btn-machhold', 'btn-iasacq', 'btn-ins', 'btn-trkhdg', 'btn-backbeam', 'btn-turb', 'btn-pitchhold',
+                  'btn-goaround', 'btn-land', 'btn-mach2', 'btn-maxclimb', 'btn-ias2', 'btn-glide', 'btn-maxcruise',
+                  'btn-altacq', 'btn-at2', 'btn-sel', 'btn-spdmach', 'btn-hdgtrk', 'btn-metric', 'btn-truemag'];
+
+    // ---- interaction
+    const wheelMap = {};
+    let dragState = null, holdTimer = null;
+    window.addEventListener('mousemove', e => {
+        if (!dragState) return;
+        dragState.acc += dragState.startY - e.clientY;
+        dragState.startY = e.clientY;
+        if (Math.abs(dragState.acc) >= 8) {
+            const raw = Math.trunc(dragState.acc / 8);
+            const mult = Math.min(Math.max(Math.abs(raw), 1), 5);
+            changeValue(dragState.param, raw > 0 ? dragState.base * mult : -dragState.base * mult);
+            dragState.acc %= 8;
+        }
+    });
+    window.addEventListener('mouseup', () => {
+        dragState = null;
+        if (holdTimer) { clearInterval(holdTimer); holdTimer = null; }
+        const d = $('btn-disengage');
+        if (d) d.classList.remove('press');
+    });
+
+    // MOUSE WHEEL over any knob / display / V-S wheel
+    window.addEventListener('wheel', e => {
+        if (e.altKey) {                     // Alt + wheel over the panel = resize
+            if (container.style.display === 'block' && e.target.closest && e.target.closest('#geofs-mcp-container')) {
+                scaleMul = Math.min(1.6, Math.max(0.5, scaleMul + (e.deltaY < 0 ? 0.05 : -0.05)));
+                updateSize();
+                e.preventDefault();
+                e.stopImmediatePropagation();
+            }
+            return;
+        }
+        const t = e.target;
+        if (!t || !t.closest) return;
+        const el = t.closest('.knob,.disp,.vsw');
+        if (!el || !container.contains(el)) return;
+        const param = wheelMap[el.id];
+        if (!param) return;
+        const up = e.deltaY < 0;
+        if (param === 'hdg' && e.shiftKey && layout.banks) setBank(bankIdx + (up ? 1 : -1), true);
+        else changeValue(param, up ? STEP[param] : -STEP[param]);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }, { passive: false, capture: true });
+
+    function makeInteractive(id, param, mode) {
+        const el = $(id);
+        if (!el) return;
+        wheelMap[id] = param;
+        el.addEventListener('mousedown', e => {
+            if (e.button === 1) { // middle click = toggle the related autopilot mode
+                if (modeOf[param]) toggleGeoFSMode(modeOf[param]);
+                e.preventDefault(); e.stopPropagation();
+                return;
+            }
+            if (e.button !== 0) return;
+            if (mode === 'hold') {
+                const r = el.getBoundingClientRect();
+                const dir = (e.clientX - r.left) > r.width / 2 ? 1 : -1;
+                if (!holdTimer) {
+                    changeValue(param, dir * STEP[param]);
+                    holdTimer = setInterval(() => changeValue(param, dir * STEP[param]), 120);
+                }
+            } else {
+                dragState = { param, base: STEP[param], startY: e.clientY, acc: 0 };
+            }
+            e.stopPropagation();
+            e.preventDefault();
+        });
+    }
+
+    // ---------------------------------------------------------- GeoFS bridge
+    const domSelectors = {
+        ias: ['#autopilotSpeed', 'input[data-autopilot="speed"]', '.autopilot-speed-input', '.geofs-ap-speed', '#geofs-ap-input-speed'],
+        hdg: [
+            '#autopilotTargetHeading', '#autopilotHeading', '.geofs-ap-targetHeading', '.geofs-ap-target-heading',
+            'input[data-autopilot="targetHeading"]', 'input[data-autopilot="heading"]', 'input[data-ap="heading"]',
+            '.autopilot-heading-input', '.autopilot-target-heading-input', '.geofs-ap-heading', 'input.geofs-autopilot-heading',
+            '#geofs-ap-input-heading', '#geofs-ap-input-targetHeading'
+        ],
+        alt: ['#autopilotAltitude', 'input[data-autopilot="altitude"]', '.autopilot-altitude-input', '.geofs-ap-altitude', '#geofs-ap-input-altitude'],
+        vs:  ['#autopilotVerticalSpeed', '#autopilotVS', 'input[data-autopilot="verticalSpeed"]', '.geofs-ap-vs', '#geofs-ap-input-vs']
+    };
+
+    function getPlaneHeading() {
+        try {
+            if (typeof geofs !== 'undefined') {
+                if (geofs.animation && geofs.animation.values) {
+                    if (typeof geofs.animation.values.heading360 === 'number') return geofs.animation.values.heading360;
+                    if (typeof geofs.animation.values.heading === 'number') return (geofs.animation.values.heading % 360 + 360) % 360;
+                }
+                if (geofs.aircraft && geofs.aircraft.instance && typeof geofs.aircraft.instance.htg === 'number') {
+                    return (geofs.aircraft.instance.htg % 360 + 360) % 360;
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function isAircraftStationary() {
+        try {
+            if (typeof geofs !== 'undefined' && geofs.animation && geofs.animation.values) {
+                const kias = geofs.animation.values.kias || 0;
+                const groundSpeed = geofs.animation.values.groundSpeed || 0;
+                return (kias < 2 && groundSpeed < 2);
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function pushValuesToGeoFS() {
+        try {
+            Object.keys(domSelectors).forEach(key => {
+                const val = values[key];
+                domSelectors[key].forEach(sel => {
+                    document.querySelectorAll(sel).forEach(el => {
+                        if ((el.tagName === 'INPUT' || typeof el.value !== 'undefined') && el.value != val) {
+                            el.value = val;
+                            el.dispatchEvent(new Event('input', { bubbles: true }));
+                            el.dispatchEvent(new Event('change', { bubbles: true }));
+                        } else if (el.tagName !== 'INPUT' && el.innerText !== undefined && el.innerText != val) {
+                            el.innerText = val;
+                        }
+                    });
+                });
+            });
+
+            document.querySelectorAll('input').forEach(input => {
+                if (container.contains(input)) return;
+                const parentText = (input.parentElement ? input.parentElement.innerText : '') + (input.className || '') + (input.id || '');
+                if (parentText.toLowerCase().includes('hdg') || parentText.toLowerCase().includes('heading')) {
+                    if (input.value != values.hdg) {
+                        input.value = values.hdg;
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        input.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                }
+            });
+
+            if (typeof geofs !== 'undefined' && geofs.autopilot) {
+                geofs.autopilot.speed = apSpd();
+                document.querySelectorAll('.ext-autothrottle-speed').forEach(el => { if (el.value != apSpd()) el.value = apSpd(); });
+                geofs.autopilot.heading = values.hdg;
+                geofs.autopilot.targetHeading = values.hdg;
+                geofs.autopilot.altitude = values.alt;
+                geofs.autopilot.verticalSpeed = values.vs;
+
+                if (geofs.autopilot.values) {
+                    geofs.autopilot.values.speed = apSpd();
+                    geofs.autopilot.values.heading = values.hdg;
+                    geofs.autopilot.values.targetHeading = values.hdg;
+                    geofs.autopilot.values.altitude = values.alt;
+                    geofs.autopilot.values.verticalSpeed = values.vs;
+                    geofs.autopilot.values.climbRate = values.vs;
+                }
+
+                if (typeof geofs.autopilot.setTargetHeading === 'function') geofs.autopilot.setTargetHeading(values.hdg);
+                if (typeof geofs.autopilot.setHeading === 'function') geofs.autopilot.setHeading(values.hdg);
+                if (typeof geofs.autopilot.turnTo === 'function') geofs.autopilot.turnTo(values.hdg);
+            }
+        } catch (err) {
+            console.warn('[GeoFS MCP] Sync notice:', err);
+        }
+    }
+
+    // modeName 'speed' goes through toggleSpeedHold when the Autothrottle addon is installed
+    function toggleGeoFSMode(modeName, forceState) {
+        if (modeName === 'speed' && atAddon()) return toggleSpeedHold(forceState);
+        return toggleNativeMode(modeName, forceState);
+    }
+    function toggleNativeMode(modeName, forceState) {
+        try {
+            if (typeof geofs !== 'undefined' && geofs.autopilot) {
+                if (!geofs.autopilot.on && forceState !== false) {
+                    if (typeof geofs.autopilot.turnOn === 'function') geofs.autopilot.turnOn();
+                    else geofs.autopilot.on = true;
+                }
+
+                if (typeof geofs.autopilot.setMode === 'function') {
+                    geofs.autopilot.setMode(modeName);
+                } else if (geofs.autopilot.modes) {
+                    const currentState = !!geofs.autopilot.modes[modeName];
+                    const newState = forceState !== undefined ? forceState : !currentState;
+                    geofs.autopilot.modes[modeName] = newState;
+                    if (modeName === 'heading') geofs.autopilot.modes['targetHeading'] = newState;
+                }
+
+                if (geofs.autopilot.modes && modeName === 'heading') {
+                    geofs.autopilot.modes.heading = true;
+                    geofs.autopilot.modes.targetHeading = true;
+                }
+
+                lastInteractionTime.hdg = Date.now();
+                pushValuesToGeoFS();
+                syncModeButtons();
+            }
+        } catch (err) {
+            console.warn('[GeoFS MCP] Mode notice:', err);
+        }
+    }
+
+    // ------------------------------------------------- buttons & indicators
+    const setOn = (id, on) => { const e = $(id); if (e) e.classList.toggle('on', !!on); };
+
+    let atShown = 180, atAnim = null;
+    function animateLever(lever, target) {
+        if (atAnim) cancelAnimationFrame(atAnim);
+        const from = atShown, t0 = performance.now(), D = 124;
+        const step = now => {
+            const k = Math.min(1, (now - t0) / D);
+            const e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+            atShown = from + (target - from) * e;
+            lever.style.transform = `rotate(${atShown}deg)`;
+            if (k < 1) atAnim = requestAnimationFrame(step);
+            else { atShown = target; lever.style.transform = `rotate(${target}deg)`; atAnim = null; }
+        };
+        atAnim = requestAnimationFrame(step);
+    }
+    function setAT(on) {
+        atOn = !!on;
+        const lever = $('at-lever');
+        if (lever) {
+            if (((atAngle % 360) + 360) % 360 !== (atOn ? 0 : 180)) atAngle += 180;
+            if (lever.dataset.init) animateLever(lever, atAngle);
+            else { lever.dataset.init = '1'; atShown = atAngle; lever.style.transform = `rotate(${atAngle}deg)`; }
+        }
+        setOn('at-led', atOn);
+        setOn('atsw', atOn);
+    }
+
+    function setFD(on) {
+        fdOn = !!on;
+        ['fd-L', 'fd-R'].forEach(id => { const e = $(id); if (e) e.classList.toggle('off', !fdOn); });
+        setOn('ma-L', fdOn);
+        setOn('ma-R', fdOn);
+    }
+
+    function syncModeButtons() {
+        if (typeof geofs === 'undefined' || !geofs.autopilot) return;
+        const ap = geofs.autopilot;
+        const modes = ap.modes || {};
+        atBridge();
+        const speedOn = speedHoldNow();
+        setOn('btn-speed', speedOn);
+        setOn('btn-athr', speedOn);
+        setOn('btn-hdgsel', modes.heading || modes.targetHeading);
+        setOn('btn-hdghold', modes.heading || modes.targetHeading);
+        setOn('btn-althld', modes.altitude);
+        setOn('btn-vs', modes.verticalSpeed);
+        setOn('btn-cmda', ap.on && apChannel === 'A');
+        setOn('btn-cmdb', ap.on && apChannel === 'B');
+        setOn('btn-cmdc', ap.on && apChannel === 'C');
+        if (!ap.on) cws = null;
+        setOn('btn-cwsa', cws === 'A');
+        setOn('btn-cwsb', cws === 'B');
+        setOn('btn-n1', n1.on);
+        syncRealLamps();
+        if (speedOn !== lastSpeedMode) { lastSpeedMode = speedOn; if (Date.now() >= atLockUntil) setAT(speedOn || n1.on); }
+    }
+
+    function toggleAP(channel) {
+        try {
+            if (typeof geofs === 'undefined' || !geofs.autopilot) return;
+            apChannel = channel;
+
+            if (!geofs.autopilot.on) {
+                if (typeof geofs.autopilot.turnOn === 'function') geofs.autopilot.turnOn();
+                else geofs.autopilot.on = true;
+            } else {
+                if (typeof geofs.autopilot.turnOff === 'function') geofs.autopilot.turnOff();
+                else geofs.autopilot.on = false;
+            }
+            pushValuesToGeoFS();
+            syncModeButtons();
+        } catch (err) {
+            console.warn('[GeoFS MCP] Engage notice:', err);
+        }
+    }
+
+    const REAL_MODES = { 'btn-speed': 'speed', 'btn-athr': 'speed', 'btn-hdgsel': 'heading', 'btn-hdghold': 'heading',
+                         'btn-althld': 'altitude', 'btn-vs': 'verticalSpeed' };
+
+    function bindControls() {
+        // outer ring of the heading knob = bank limit selector
+        const hk0 = $('wrap-hdg');
+        if (hk0 && layout.banks) {
+            hk0.addEventListener('mousedown', e => {
+                if (e.button !== 0) return;
+                const r = hk0.getBoundingClientRect();
+                const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+                if (Math.hypot(dx, dy) / (r.width / 2) < (layout.capR || 0.5)) return;
+                setBank(bankIdx + (dx > 0 ? 1 : -1), true);
+                e.stopImmediatePropagation();
+                e.preventDefault();
+            });
+        }
+        [['ias', 'ias'], ['hdg', 'hdg'], ['alt', 'alt'], ['vs', 'vs']].forEach(([k, p]) => {
+            makeInteractive('wrap-' + k, p, k === 'vs' && $('vs-wheel') ? 'drag' : 'hold');
+            makeInteractive('disp-' + k, p, 'drag');
+        });
+        makeInteractive('wrap-hdg2', 'hdg', 'hold');
+        makeInteractive('disp-hdg2', 'hdg', 'drag');
+        makeInteractive('wrap-crsL', 'crs', 'hold');
+        makeInteractive('wrap-crsR', 'crs', 'hold');
+        makeInteractive('disp-crsL', 'crs', 'drag');
+        makeInteractive('disp-crsR', 'crs', 'drag');
+
+        const hk = $('wrap-hdg');
+        if (hk) hk.addEventListener('contextmenu', e => {
+            if (layout.banks) setBank(bankIdx >= layout.banks.length - 1 ? 0 : bankIdx + 1, true);
+            e.preventDefault();
+        });
+
+        Object.keys(REAL_MODES).forEach(id => {
+            const e = $(id);
+            if (e) e.addEventListener('click', () => toggleGeoFSMode(REAL_MODES[id]));
+        });
+        const at = $('atsw');
+
+        if (at) {
+            let y0 = null;
+            at.addEventListener('mousedown', e => {
+                if (e.button !== 0) return;
+                y0 = e.clientY;
+                e.stopPropagation();
+                e.preventDefault();
+            });
+            document.addEventListener('mouseup', e => {
+                if (y0 === null) return;
+                const dy = e.clientY - y0;
+                y0 = null;
+                const want = Math.abs(dy) > 6 ? dy < 0 : !atOn;
+                if (want === atOn) return;
+                setAT(want);
+                if (!want) stopN1();
+                atLockUntil = Date.now() + 1500;
+                if (speedHoldNow() !== want) toggleGeoFSMode('speed', want);
+                lastSpeedMode = speedHoldNow();
+            }, true);
+        }
+
+        FLCH_IDS.forEach(id => { const e = $(id); if (e) e.addEventListener('click', toggleFLCH); });
+        LNAV_IDS.forEach(id => { const e = $(id); if (e) e.addEventListener('click', toggleLNAV); });
+        const bco = $('btn-co'); if (bco) bco.addEventListener('click', toggleCO);
+        const bn1 = $('btn-n1'); if (bn1) bn1.addEventListener('click', toggleN1);
+        const bvn = $('btn-vnav'); if (bvn) bvn.addEventListener('click', toggleVNAV);
+        const bca = $('btn-cwsa'); if (bca) bca.addEventListener('click', () => engageCWS('A'));
+        const bcb = $('btn-cwsb'); if (bcb) bcb.addEventListener('click', () => engageCWS('B'));
+        setOn('btn-co', coMach);
+        setOn('btn-n1', n1.on);
+        const si = $('btn-spdintv'); if (si) si.addEventListener('click', () => toggleIntv('spd'));
+        const ai = $('btn-altintv'); if (ai) ai.addEventListener('click', () => toggleIntv('alt'));
+        setOn('btn-spdintv', STEP.ias > 1);
+        setOn('btn-altintv', STEP.alt > 100);
+        const ak = $('wrap-alt');
+        if (ak && $('btn-altintv') === null) ak.addEventListener('contextmenu', e => { toggleIntv('alt'); e.preventDefault(); });
+
+        const sc = $('tu-scope');
+        if (sc) { sc.title = 'Click: indicator screen on / off'; sc.addEventListener('click', () => sc.classList.toggle('on')); }
+        const sy = $('btn-sync');
+        if (sy) sy.addEventListener('click', () => {
+            crsSys.align = true;                     // slew the gyro to the magnetic heading
+            sy.classList.add('on');
+            setTimeout(() => sy.classList.remove('on'), 350);
+        });
+
+        // ---- Tu-144 extras -------------------------------------------------
+        stage.querySelectorAll('.selk').forEach(el => {
+            const angs = (el.dataset.angs || '0').split(',').map(Number);
+            let i = Math.min(angs.length - 1, Math.max(0, parseInt(el.dataset.i, 10) || 0));
+            const g = el.querySelector('.rot');
+            const apply = () => {
+                if (g) g.style.transform = `rotate(${angs[i]}deg)`;
+                if (el.id === 'tu-crssel') setCourseMode(i);
+                if (el.dataset.fx === 'lamp') {                       // ЛАМПА 1-4 = indicator brightness
+                    const s = $('tu-scope');
+                    if (s) s.style.filter = `brightness(${[0.55, 0.8, 1, 1.25][i] || 1})`;
+                }
+            };
+            apply();
+            el.addEventListener('click', () => { i = (i + 1) % angs.length; apply(); });
+            el.addEventListener('contextmenu', e => { e.preventDefault(); i = (i - 1 + angs.length) % angs.length; apply(); });
+        });
+        stage.querySelectorAll('.tgl').forEach(el => el.addEventListener('click', () => el.classList.toggle('up')));
+        stage.querySelectorAll('.free').forEach(el => el.addEventListener('click', () => el.classList.toggle('on')));
+        // ВВОД advances the КАДР (frame) counter, or cycles radar range in radar mode
+        const vv = $('tu-vvod'), kd = $('tu-kadr');
+        if (vv && kd) {
+            let n = 112;
+            const draw = () => { kd.innerHTML = `<div class="dr">${String(n).padStart(3, '0').split('').map(c => `<span>${c}</span>`).join('')}</div>`; };
+            draw();
+            vv.addEventListener('click', () => { if (radarOn) { cycleRadarRange(); return; } n = n % 999 + 1; draw(); });
+        }
+
+        const rb = $('tu-rdr');
+        if (rb) rb.addEventListener('click', () => setRadar(!radarOn));
+        stage.querySelectorAll('.rk').forEach(el => {
+            const angs = (el.dataset.angs || '0').split(',').map(Number);
+            let i = Math.min(angs.length - 1, Math.max(0, parseInt(el.dataset.i, 10) || 0));
+            const g = el.querySelector('.rot');
+            const apply = () => {
+                if (g) g.style.transform = `rotate(${angs[i]}deg)`;
+                switch (el.id) {
+                    case 'rk-mode': rlsState.mode = i; applyRls(); break;
+                    case 'rk-bright': rlsState.bright = i; applyRls(); break;
+                    case 'rk-contr': rlsState.contr = i; applyRls(); break;
+                    case 'rk-marks': rlsState.marks = i; applyRls(); break;
+                    case 'rk-range': radarRangeIdx = 4 - i; updateRadarRange(); updateRadar(); break;
+                }
+            };
+            apply();
+            const step = d => { i = (i + d + angs.length) % angs.length; apply(); };
+            el.addEventListener('click', () => step(1));
+            el.addEventListener('contextmenu', e => { e.preventDefault(); step(-1); });
+            el.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); step(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+        });
+        const pw = $('tu-podsvet');
+        if (pw) {
+            pw.addEventListener('wheel', e => {
+                e.preventDefault(); e.stopPropagation();
+                podsvet = Math.max(0, Math.min(10, podsvet + (e.deltaY < 0 ? 1 : -1))); applyPodsvet();
+            }, { passive: false });
+            pw.addEventListener('mousedown', e => { if (e.button !== 0) return; podDrag = { y: e.clientY, acc: 0 }; e.preventDefault(); e.stopPropagation(); });
+        }
+        applyPodsvet();
+        const ip = $('tu-ipo');
+        if (ip) ip.addEventListener('mousedown', e => {
+            if (e.button !== 0) return;
+            const r = ip.getBoundingClientRect(), x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
+            e.preventDefault(); e.stopPropagation();
+            if (Math.hypot(x, y) < r.width * 0.16) { mapX = 0; mapY = 0; applyMapPan(); return; }
+            const dx = Math.abs(x) > Math.abs(y) ? (x > 0 ? 1 : -1) : 0, dy = dx ? 0 : (y > 0 ? 1 : -1);
+            ipoMove(dx, dy);
+            if (!holdTimer) holdTimer = setInterval(() => ipoMove(dx, dy), 90);
+        });
+        applyMapPan();
+        const rlsOn = $('rls-on'), rlsOff = $('rls-off');
+        if (rlsOn) rlsOn.addEventListener('click', () => { if (radarOn) cycleRadarRange(); else setRadar(true); });
+        if (rlsOff) rlsOff.addEventListener('click', () => setRadar(false));
+        const rays = stage.querySelector('.rlsrays');
+        if (rays && !rays.childNodes.length) {
+            let rr = '';
+            for (let a = -80; a <= 80; a += 8) rr += `<line x1="0" y1="0" x2="${(160 * Math.sin(a * Math.PI / 180)).toFixed(1)}" y2="${(-160 * Math.cos(a * Math.PI / 180)).toFixed(1)}"/>`;
+            rays.innerHTML = rr;
+        }
+        if (rb || rlsOn) setRadar(radarOn);
+
+        syncRealLamps();
+        INOP.forEach(id => {
+            const e = $(id);
+            if (!e) return;
+            if (OPT.hideInop) { e.style.display = 'none'; return; }
+            e.classList.toggle('on', !!localLit[id]);
+            e.addEventListener('click', () => { localLit[id] = !localLit[id]; e.classList.toggle('on', localLit[id]); });
+        });
+
+        [['btn-cmda', 'A'], ['btn-cmdb', 'B'], ['btn-cmdc', 'C']].forEach(([id, ch]) => {
+            const e = $(id);
+            if (e) e.addEventListener('click', () => toggleAP(ch));
+        });
+
+        const dis = $('btn-disengage');
+        if (dis) {
+            dis.addEventListener('mousedown', () => dis.classList.add('press'));
+            dis.addEventListener('click', () => {
+                try {
+                    if (typeof geofs !== 'undefined' && geofs.autopilot && geofs.autopilot.on) {
+                        if (typeof geofs.autopilot.turnOff === 'function') geofs.autopilot.turnOff();
+                        else geofs.autopilot.on = false;
+                    }
+                } catch (err) {}
+                stopFLCH(false);
+                stopLNAV();
+                stopN1();
+                cws = null;
+                INOP.forEach(id => { localLit[id] = false; setOn(id, false); });
+                dis.classList.add('alert');
+                setTimeout(() => dis.classList.remove('alert'), 1200);
+                syncModeButtons();
+            });
+        }
+
+        ['fd-L', 'fd-R'].forEach(id => {
+            const e = $(id);
+            if (e) e.addEventListener('click', () => setFD(!fdOn));
+        });
+    }
+
+    // ----------------------------------------------------- layout switching
+    function buildLayout(name) {
+        layout = LAYOUTS[name] || LAYOUTS.b737;
+        W = layout.W; H = layout.H;
+        stage.style.width = W + 'px';
+        stage.style.height = H + 'px';
+        stage.innerHTML = layout.build();
+        updateSize();
+        bindControls();
+        ['ias', 'hdg', 'vs', 'alt', 'crs'].forEach(p => updateDisplay(p, 0));
+        bankTouched = false;
+        bankIdx = layout.bankDefault || 0;
+        setBank(bankIdx);
+        setAT(atOn);
+        setFD(fdOn);
+        syncModeButtons();
+    }
+
+    function applyTheme(t) {
+        const need = !curTheme || curTheme.layout !== t.layout || curTheme.dtype !== t.dtype;
+        curTheme = t;
+        const vars = { '--bg': t.bg, '--border': t.border, '--txt': t.txt, '--disp': t.disp, '--face': t.face, '--k1': t.k1, '--k2': t.k2 };
+        Object.keys(vars).forEach(k => {
+            container.style.setProperty(k, vars[k]);
+            tab.style.setProperty(k, vars[k]);
+        });
+        if (need) buildLayout(t.layout);
+    }
+
+    let currentAircraftId = null;
+    function updateAircraftTheme() {
+        try {
+            if (typeof geofs === 'undefined' || !geofs.aircraft || !geofs.aircraft.instance) return;
+            const inst = geofs.aircraft.instance;
+            const acId = inst.id;
+            const acName = ((inst.aircraftRecord && inst.aircraftRecord.name) || inst.name || '').toLowerCase();
+            if (acId === currentAircraftId) return;
+            currentAircraftId = acId;
+            let theme = THEMES.DEFAULT;
+            for (const [regex, key] of THEME_RULES) {
+                if (regex.test(acName)) { theme = THEMES[key]; break; }
+            }
+            applyTheme(theme);
+        } catch (e) {
+            console.warn('[GeoFS MCP] Theme update error:', e);
+        }
+    }
+
+    // ------------------------------------------------------- pull from GeoFS
+    function updateMach() {
+        const e = $('disp-mach');
+        if (!e) return;
+        let m = 0;
+        try {
+            if (typeof geofs !== 'undefined' && geofs.animation && geofs.animation.values) m = Number(geofs.animation.values.mach) || 0;
+        } catch (err) {}
+        const t = m.toFixed(2).slice(0, 4);
+        const key = 'M' + t;
+        if (e.dataset.t === key) return;
+        e.dataset.t = key;
+        e.classList.add('drum');
+        e.innerHTML = `<div class="dr">${[...t].map(c => `<span${c === '.' ? ' class="dot"' : ''}>${c}</span>`).join('')}</div>`;
+    }
+
+    function pullFromNativeUI() {
+        const now = Date.now();
+        updateAircraftTheme();
+        updateMach();
+        navTick();
+        n1Tick();
+        if (coMach) renderDisp('ias');
+        applyBankLimit();
+        updateScope();
+        updateGauges();
+
+        try {
+            if (typeof geofs !== 'undefined' && geofs.autopilot) {
+                const ap = geofs.autopilot;
+                const sourceVals = ap.values || ap;
+                const isHdgActive = !!(ap.modes && (ap.modes.heading || ap.modes.targetHeading));
+                const planeHdg = getPlaneHeading();
+                const stationary = isAircraftStationary();
+
+                const nativeIas = sourceVals.speed;
+                let nativeHdg;
+                if (stationary || !isHdgActive) {
+                    nativeHdg = (planeHdg !== null && planeHdg !== undefined)
+                        ? planeHdg
+                        : (sourceVals.targetHeading !== undefined ? sourceVals.targetHeading : ap.targetHeading);
+                } else {
+                    nativeHdg = (sourceVals.targetHeading !== undefined ? sourceVals.targetHeading : (sourceVals.heading !== undefined ? sourceVals.heading : ap.targetHeading));
+                }
+                const nativeAlt = sourceVals.altitude;
+                const nativeVs = sourceVals.verticalSpeed !== undefined ? sourceVals.verticalSpeed : sourceVals.climbRate;
+
+                // when the autothrottle addon is in Mach mode, its speed is a Mach number: convert it for the IAS window
+                let iasN = nativeIas;
+                try {
+                    if (ap.speedMode === 'mach' && iasN !== undefined && iasN !== null) {
+                        iasN = Math.abs(parseFloat(iasN) - apSpd()) < 0.006 ? values.ias : parseFloat(iasN) / machPerKt();
+                    }
+                } catch (e) {}
+                const map = { ias: iasN, hdg: nativeHdg, alt: nativeAlt, vs: nativeVs };
+                Object.keys(map).forEach(key => {
+                    if (now - (lastInteractionTime[key] || 0) < 1000) return;
+                    const nativeVal = map[key];
+                    if (nativeVal !== undefined && nativeVal !== null && !isNaN(parseFloat(nativeVal))) {
+                        let rounded = Math.round(parseFloat(nativeVal));
+                        if (key === 'hdg') rounded = (rounded % 360 + 360) % 360;
+                        if (rounded !== values[key]) {
+                            let diff = rounded - values[key];
+                            if (key === 'hdg') {
+                                if (diff > 180) diff -= 360;
+                                if (diff < -180) diff += 360;
+                            }
+                            values[key] = rounded;
+                            updateDisplay(key, diff);
+                        }
+                    }
+                });
+                syncModeButtons();
+            }
+        } catch (err) {
+            console.warn('[GeoFS MCP] Pull notice:', err);
+        }
+    }
+
+    // ------------------------------------------------------------------ init
+    updateTabText();
+    applyTheme(THEMES.DEFAULT);
+    setInterval(pullFromNativeUI, 200);
+    setTimeout(() => {
+        pullFromNativeUI();
+        ['ias', 'hdg', 'vs', 'alt', 'crs'].forEach(p => updateDisplay(p, 0));
+    }, 1500);
+})();

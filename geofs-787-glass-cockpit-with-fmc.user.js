@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GeoFS 787 Glass Cockpit + FMC (shared cockpit dim)
 // @namespace    geofs-787-combined
-// @version      1.0.0
-// @description  Combined 787 glass cockpit and FMC/CDU/MFK. FMC panel backgrounds follow the glass-cockpit dim setting; white highlights remain unchanged.
+// @version      1.1.0
+// @description  Combined 787 glass cockpit and FMC/CDU/MFK. MFK control-panel backgrounds are transparent except white highlights; CDU screen remains unchanged.
 // @match        https://www.geo-fs.com/*
 // @match        https://geo-fs.com/*
 // @match        https://*.geo-fs.com/*
@@ -510,27 +510,19 @@
   const FONT = '"Roboto Condensed","Arial Narrow",Arial,sans-serif';
   const utc = off => { const d = new Date(Date.now() + (off || 0) * 1000); return pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()); };
   const text = (g, s, x, y, size, col, align) => { g.font = size + 'px ' + FONT; g.fillStyle = col || '#fff'; g.textAlign = align || 'left'; g.fillText(s, x, y); };
-  // Read the live cockpit-dim value from the glass-cockpit addon.
-  // Bright/white highlight fills are deliberately exempt.
-  function dimPanelFill(fill) {
-    let dim = 0;
-    try {
-      const S = window.g787 && window.g787._t && window.g787._t.S;
-      dim = S ? Math.max(0, Math.min(0.9, Number(S.dimNow) || 0)) : 0;
-    } catch (e) {}
-    if (!dim || typeof fill !== 'string') return fill;
+  // MFK control-panel surfaces are transparent; white pressed/highlighted keys remain visible.
+  function controlPanelFill(fill) {
+    if (typeof fill !== 'string') return fill;
     const m = fill.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-    if (!m) return fill;
-    let hex = m[1];
-    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
-    const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
-    // Preserve white and near-white selected/highlighted surfaces.
-    if (rgb.every(v => v >= 200) && Math.min(...rgb) >= 185) return fill;
-    const factor = 1 - dim;
-    const out = rgb.map(v => Math.round(v * factor).toString(16).padStart(2, '0')).join('');
-    return '#' + out;
+    if (m) {
+      let hex = m[1];
+      if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+      const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
+      if (rgb.every(v => v >= 200)) return fill;
+    }
+    return 'rgba(0,0,0,0)';
   }
-  const box = (g, x, y, w, h, fill, stroke, lw) => { if (fill) { g.fillStyle = dimPanelFill(fill); g.fillRect(x, y, w, h); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1.5; g.strokeRect(x, y, w, h); } };
+  const box = (g, x, y, w, h, fill, stroke, lw) => { if (fill) { g.fillStyle = fill; g.fillRect(x, y, w, h); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1.5; g.strokeRect(x, y, w, h); } };
   const flash = {};
 
   function button(g, s, hits, id, x, y, w, h, lines, fn, o) {
@@ -601,13 +593,13 @@
 
   function drawMFK(g, side, hits, aligning) {
     const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning;
-    if (visible) box(g, 0, 0, 215, 548, '#2b2e31', '#5a5e63', 2);
+    if (visible) box(g, 0, 0, 215, 548, 'rgba(0,0,0,0)', '#5a5e63', 2);
     const key = (k, cx, cy, w, h, lines, o) => {
       o = o || {};
       const x = cx - w / 2, y = cy - h / 2, down = flash[id + k] > Date.now();
       hits.push({ x, y, w, h, id: id + k, fn: () => press(side, k) });
       if (!visible) { if (down) box(g, x, y, w, h, 'rgba(255,255,255,.35)'); return; }
-      g.fillStyle = dimPanelFill(down ? '#d9dde2' : '#111214'); g.strokeStyle = '#54585d'; g.lineWidth = 1.5; g.beginPath();
+      g.fillStyle = controlPanelFill(down ? '#d9dde2' : '#111214'); g.strokeStyle = '#54585d'; g.lineWidth = 1.5; g.beginPath();
       if (o.round) g.arc(cx, cy, w / 2, 0, 7); else g.rect(x, y, w, h);
       g.fill(); g.stroke();
       const ink = down ? '#000' : '#fff';

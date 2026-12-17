@@ -577,31 +577,42 @@
     g.restore();
   }
 
+    const MFK_BG = '#0c1718';   // flat cockpit panel colour, change here if you want to tweak it
+
   function drawMFK(g, side, hits, aligning) {
     const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning;
-    if (visible) box(g, 0, 0, 215, 548, '#2b2e31', '#5a5e63', 2);
+    // solid panel colour, no outline
+    if (visible) { g.fillStyle = MFK_BG; g.fillRect(0, 0, 215, 548); }
     const key = (k, cx, cy, w, h, lines, o) => {
       o = o || {};
       const x = cx - w / 2, y = cy - h / 2, down = flash[id + k] > Date.now();
       hits.push({ x, y, w, h, id: id + k, fn: () => press(side, k) });
       if (!visible) { if (down) box(g, x, y, w, h, 'rgba(255,255,255,.35)'); return; }
-      g.fillStyle = down ? '#d9dde2' : '#111214'; g.strokeStyle = '#54585d'; g.lineWidth = 1.5; g.beginPath();
+      // individual black button under every key, no border line
+      g.fillStyle = down ? '#d9dde2' : '#000';
+      g.beginPath();
       if (o.round) g.arc(cx, cy, w / 2, 0, 7); else g.rect(x, y, w, h);
-      g.fill(); g.stroke();
+      g.fill();
       const ink = down ? '#000' : '#fff';
       lines.forEach((l, i) => text(g, l, cx, cy + 5 + (i - (lines.length - 1) / 2) * (o.gap || 12), o.size || 13, ink, 'center'));
+      // circle framing the E / N / S / W keys
       if (o.ring) { g.strokeStyle = ink; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, 9, 0, 7); g.stroke(); }
     };
     if (visible) text(g, 'LOWER MFD', 107, 14, 13, '#c9ccd0', 'center');
-    [['SYS', 'CDU', 'INFO'], ['CHKL', 'COMM', 'ND']].forEach((r, ri) => r.forEach((k, i) => key(k, 51 + i * 54, 39 + ri * 37, 46, 24, [k])));
-    if (visible) box(g, 51 + 54 * ['SYS', 'CDU', 'INFO'].indexOf(c.show) - 19, 30, 38, 18, null, ['SYS', 'CDU', 'INFO'].indexOf(c.show) >= 0 ? '#fff' : 'transparent');
+    const modes = ['SYS', 'CDU', 'INFO'];
+    [modes, ['CHKL', 'COMM', 'ND']].forEach((r, ri) => r.forEach((k, i) => key(k, 51 + i * 54, 39 + ri * 37, 46, 24, [k])));
+    // square framing the active mode key (kept)
+    if (visible && modes.indexOf(c.show) >= 0) {
+      g.strokeStyle = '#fff'; g.lineWidth = 1.5;
+      g.strokeRect(51 + 54 * modes.indexOf(c.show) - 19, 30, 38, 18);
+    }
     const nx = side ? 109 : 30, ex = side ? 53 : 162;
     [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['.', '0', '+/-']].forEach((r, ri) => r.forEach((k, i) => key(k, nx + i * 36, 136 + ri * 34, 32, 32, [k], { round: 1, size: 15 })));
     key('ENTER', ex, 187, 40, 70, ['E', 'N', 'T', 'E', 'R'], { gap: 12, size: 12 });
     ['ABCDE', 'FGHIJ', 'KLMNO', 'PQRST', 'UVWXY', ['Z', 'SP', 'DEL', '/', 'CLR']].forEach((r, ri) => {
       Array.from(r).forEach((k, i) => key(k, 34 + i * 34.3, 292 + ri * 33.6, 29, 23, [k], { ring: 'ENSW'.indexOf(k) >= 0 }));
     });
-    if (visible) box(g, 143, 489, 28, 4, execPending ? '#ffd84a' : '#0c0d0e');
+    if (visible) { g.fillStyle = execPending ? '#ffd84a' : '#000'; g.fillRect(143, 489, 28, 4); }
     key('PREV', 32, 523, 48, 28, ['PREV', 'PAGE']);
     key('NEXT', 87, 523, 48, 28, ['NEXT', 'PAGE']);
     key('EXEC', 157, 523, 70, 40, ['EXEC'], { size: 15 });

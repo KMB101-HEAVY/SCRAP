@@ -512,15 +512,7 @@
   const text = (g, s, x, y, size, col, align) => { g.font = size + 'px ' + FONT; g.fillStyle = col || '#fff'; g.textAlign = align || 'left'; g.fillText(s, x, y); };
   // MFK control-panel surfaces are transparent; white pressed/highlighted keys remain visible.
   function controlPanelFill(fill) {
-    if (typeof fill !== 'string') return fill;
-    const m = fill.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-    if (m) {
-      let hex = m[1];
-      if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
-      const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
-      if (rgb.every(v => v >= 200)) return fill;
-    }
-    return 'rgba(0,0,0,0)';
+    return fill === '#d9dde2' ? fill : '#111214';
   }
   const box = (g, x, y, w, h, fill, stroke, lw) => { if (fill) { g.fillStyle = fill; g.fillRect(x, y, w, h); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1.5; g.strokeRect(x, y, w, h); } };
   const flash = {};
@@ -593,7 +585,7 @@
 
   function drawMFK(g, side, hits, aligning) {
     const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning;
-    if (visible) box(g, 0, 0, 215, 548, 'rgba(0,0,0,0)', '#5a5e63', 2);
+    if (visible) box(g, 0, 0, 215, 548, '#777c8d', '#5a5e63', 2);
     const key = (k, cx, cy, w, h, lines, o) => {
       o = o || {};
       const x = cx - w / 2, y = cy - h / 2, down = flash[id + k] > Date.now();

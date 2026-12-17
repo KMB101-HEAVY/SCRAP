@@ -1,7 +1,8 @@
+
 // ==UserScript==
 // @name         GeoFS 787 Glass Cockpit (ND + EICAS screens, altimeter, customization panel)
 // @namespace    geofs-787-native-screens
-// @version      4.1.0
+// @version      5.3.0
 // @description  787 centre screens as real glass-panel parts: every screen shows a Boeing-style ND (left) and EICAS (right). The model's PFD is replaced by a 787-style PFD (or just the altimeter is patched). Full customization panel: glow, dim, halo, fonts, line weight, ND range/options, fuel unit, exclusion zones, screen fit/placement.
 // @match        https://www.geo-fs.com/geofs.php*
 // @match        https://geo-fs.com/geofs.php*
@@ -16,10 +17,9 @@
  *    perspective, head movement and occlusion by the yoke come from the GPU, exactly like GeoFS's own screens.
  *  - The altimeter is painted into the model's own PFD canvas by wrapping its renderer.
  *  - The ND + EICAS pictures are drawn once per ~30 ms into an offscreen canvas and shared by all screens.
- *  - The ND / EICAS drawing, navaid scan, runway/airport data, route, fuel link (GeoFS Fuel & Range mod),
- *    FMC thrust-limit link (window.GFSBus) and cockpit glow/dim/halo/zones come from the 777 ND + EICAS add-on.
- *  - SIMULATED (GeoFS has no model): EGT, N2, fuel flow, oil, vibration, duct pressure, cabin altitude/rate,
- *    tank split.
+ *  - v5.2: ND restyled after the real 787 ND, EICAS laid out after the 787EFIS EICAS picture.
+ *  - SIMULATED (GeoFS has no model): TPR, N3, EGT, N2, fuel flow, oil, vibration, duct pressure, cabin altitude/rate,
+ *    tank split, APU, stab / rudder trim, RNP/ANP, fuel temperature.
  *
  *  Panel: top-left (collapse with the "-" button).  Ctrl+Alt+C hides/shows it.
  *  Keys: Shift+L glow on/off, Shift+X add exclusion zone, Shift+Z undo zone, Alt+[ / Alt+] ND range.
@@ -66,10 +66,16 @@
     legends: true, sens: 0.03, cut: 0.55, thick: 1.0,
     zr: 0.3, zd: 0.9, zshow: false, zmsg: '',
     force: false, fontName: '', boosted: false, haloOn: false, glowN: 0,
-    navCount: 0, navPath: '', painted: 0, pfdMode: 'replace', pfdAspect: 1.0
+    navCount: 0, navPath: '', painted: 0, pfdMode: 'replace', pfdAspect: 1.0,
+    pfdW: 1.38, pfdH: 1.0, pfdDX: 0, pfdDZ: 0, pfdRange: 0, pfdRoute: true, pfdWpt: true, fdShow: true,
+    pitchSign: 'auto', rollSign: 'auto', pLearn: 0, rLearn: 0,
+    ndPage: 'map', transAlt: 18000,
+    flightNo: '', squawk: '', selcal: '', registration: '', departure: '', etaZulu: '', v1: '', vr: '', v2: ''
   };
   const PERSIST = ['range', 'auto', 'ndMode', 'showArpt', 'showSta', 'showWpt', 'lineMul', 'tw', 'fuelUnit', 'inset', 'aspect',
-                   'glow', 'glowI', 'glowColor', 'halo', 'dim', 'dimNight', 'legends', 'sens', 'cut', 'thick', 'zr', 'zd', 'pfdMode', 'pfdAspect'];
+                   'glow', 'glowI', 'glowColor', 'halo', 'dim', 'dimNight', 'legends', 'sens', 'cut', 'thick', 'zr', 'zd', 'pfdMode', 'pfdAspect',
+                   'pfdW', 'pfdH', 'pfdDX', 'pfdDZ', 'pfdRange', 'pfdRoute', 'pfdWpt', 'fdShow', 'pitchSign', 'rollSign', 'pLearn', 'rLearn',
+                   'ndPage', 'transAlt', 'flightNo', 'squawk', 'selcal', 'registration', 'departure', 'etaZulu', 'v1', 'vr', 'v2'];
   try {
     const sv = JSON.parse(localStorage.getItem(CFG.lookKey) || '{}') || {};
     PERSIST.forEach(k => { if (k in sv && typeof sv[k] === typeof S[k]) S[k] = sv[k]; });
@@ -429,16 +435,6 @@
    * ND (navigation display)  -- drawn in a virtual pane W x PH (W = 512)
    * ================================================================== */
   function hexagon(g, x, y, s) { g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; g[i ? 'lineTo' : 'moveTo'](x + Math.cos(a) * s, y + Math.sin(a) * s); } g.closePath(); g.stroke(); }
-  function navSymbol(g, n, x, y) {
-    g.strokeStyle = COL.cyan; g.fillStyle = COL.cyan; g.lineWidth = 2;
-    const t = n.type;
-    if (/NDB/.test(t)) { g.setLineDash([2, 3]); g.beginPath(); g.arc(x, y, 6, 0, 7); g.stroke(); g.setLineDash([]); g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill(); }
-    else if (/VORTAC|TACAN/.test(t)) { hexagon(g, x, y, 7); g.beginPath(); for (let i = 0; i < 3; i++) { const a = i * 2 * Math.PI / 3 - Math.PI / 2; g.moveTo(x + Math.cos(a) * 7, y + Math.sin(a) * 7); g.lineTo(x + Math.cos(a) * 12, y + Math.sin(a) * 12); } g.stroke(); }
-    else if (/VOR-DME|VORDME|DME-VOR/.test(t)) { hexagon(g, x, y, 6); g.strokeRect(x - 8, y - 8, 16, 16); }
-    else if (/VOR/.test(t)) { hexagon(g, x, y, 7); g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill(); }
-    else if (/DME/.test(t)) { g.strokeRect(x - 5, y - 5, 10, 10); }
-    else { g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 5, y); g.lineTo(x, y + 6); g.lineTo(x - 5, y); g.closePath(); g.stroke(); }
-  }
   function headingBug(g, r) {
     g.save(); g.strokeStyle = COL.magenta; g.lineWidth = 3; g.lineJoin = 'miter';
     g.beginPath(); g.moveTo(-15, -r - 2); g.lineTo(-15, -r - 17); g.lineTo(-6, -r - 17); g.lineTo(-6, -r - 9); g.lineTo(6, -r - 9); g.lineTo(6, -r - 17); g.lineTo(15, -r - 17); g.lineTo(15, -r - 2); g.stroke();
@@ -454,71 +450,243 @@
     g.restore();
   }
 
-  // vertical situation display under the map: route altitudes ahead, current altitude, V/S trend, selected altitude
+  /* ---------------------------------------------------------------- ND --- */
+  function navSymbol(g, n, x, y) {
+    g.strokeStyle = COL.green; g.fillStyle = COL.green; g.lineWidth = 2;
+    const t = n.type;
+    if (/NDB/.test(t)) { g.setLineDash([2, 3]); g.beginPath(); g.arc(x, y, 6, 0, 7); g.stroke(); g.setLineDash([]); g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill(); }
+    else if (/VORTAC|TACAN/.test(t)) { hexagon(g, x, y, 7); g.beginPath(); for (let i = 0; i < 3; i++) { const a = i * 2 * Math.PI / 3 - Math.PI / 2; g.moveTo(x + Math.cos(a) * 7, y + Math.sin(a) * 7); g.lineTo(x + Math.cos(a) * 12, y + Math.sin(a) * 12); } g.stroke(); }
+    else if (/VOR-DME|VORDME|DME-VOR/.test(t)) { hexagon(g, x, y, 6); g.strokeRect(x - 8, y - 8, 16, 16); }
+    else if (/VOR/.test(t)) { hexagon(g, x, y, 7); g.beginPath(); g.arc(x, y, 1.6, 0, 7); g.fill(); }
+    else if (/DME/.test(t)) { g.strokeRect(x - 5, y - 5, 10, 10); }
+    else { g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 5, y); g.lineTo(x, y + 6); g.lineTo(x - 5, y); g.closePath(); g.stroke(); }
+  }
+
+  // four-pointed waypoint star
+  function ndStar(g, x, y, s, col) {
+    const q = s * 0.22;
+    g.beginPath();
+    g.moveTo(x, y - s); g.lineTo(x + q, y - q); g.lineTo(x + s, y); g.lineTo(x + q, y + q);
+    g.lineTo(x, y + s); g.lineTo(x - q, y + q); g.lineTo(x - s, y); g.lineTo(x - q, y - q); g.closePath();
+    g.fillStyle = '#000'; g.fill(); g.strokeStyle = col; g.lineWidth = 1.6; g.stroke();
+  }
+  function ndConstraint(a) {
+    a = num(a, 0); if (a <= 0) return '';
+    return a >= 18000 ? 'FL' + String(Math.round(a / 100)).padStart(3, '0') : String(Math.round(a));
+  }
+
+  /* ---------------- vertical situation display helpers ---------------- */
+  const TER = { at: 0, n: 64, h: [], range: 0 };
+  function terrainFt(lat, lon) {
+    try {
+      const h = geofs.api.viewer.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lon, lat));
+      return isFinite(h) ? h * 3.28084 : null;
+    } catch (e) { return null; }
+  }
+  function routePath() {
+    const p = [{ lat: NS.lat, lon: NS.lon }];
+    for (let i = NS.leg; i < NS.wps.length; i++) p.push(NS.wps[i]);
+    return p;
+  }
+  // point at distance d (NM) along the route; beyond the last waypoint it continues on the last leg / current track
+  function pathPoint(path, d) {
+    let rem = d;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i], L = distNm(a.lat, a.lon, b.lat, b.lon);
+      if (rem <= L) { const f = L ? rem / L : 0; return { lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f }; }
+      rem -= L;
+    }
+    const last = path[path.length - 1], prev = path.length > 1 ? path[path.length - 2] : null;
+    const b = prev ? brg(prev.lat, prev.lon, last.lat, last.lon) * D2R : NS.trk * D2R, lat = last.lat + rem / 60 * Math.cos(b);
+    return { lat, lon: last.lon + rem / 60 * Math.sin(b) / Math.max(0.2, Math.cos(lat * D2R)) };
+  }
+  function sampleTerrain(range, gndNow) {
+    const now = performance.now();
+    if (now - TER.at < 1500 && TER.range === range && TER.h.length) return TER.h;
+    TER.at = now; TER.range = range;
+    const path = routePath(), out = []; let prev = gndNow;
+    for (let i = 0; i <= TER.n; i++) {
+      const p = pathPoint(path, range * i / TER.n), h = terrainFt(p.lat, p.lon);
+      if (h !== null) prev = Math.max(0, h);
+      out.push(prev);
+    }
+    TER.h = out; return out;
+  }
+
+  // vertical situation display: planned profile (magenta), predicted path (white), terrain, waypoints,
+  // FAF, T/C, T/D, transition altitude, selected altitude
   function drawVert(g, W, y0, h) {
     const v = V(), alt = num(v.altitude), vs = num(v.verticalSpeed !== undefined ? v.verticalSpeed : v.climbrate);
-    const x0 = 6, x1 = W - 6, ax = x0 + 52, pw = x1 - ax - 8, range = S.range, ap = (window.geofs && geofs.autopilot) || {};
-    const selAlt = ap.on && ap.values ? num(ap.values.altitude, NaN) : NaN;
-    let maxAlt = Math.max(10000, alt * 1.15, isNaN(selAlt) ? 0 : selAlt);
-    NS.wps.forEach(w => { maxAlt = Math.max(maxAlt, num(w.alt, 0)); });
-    maxAlt = Math.ceil(maxAlt / 10000) * 10000;
-    const yA = a => y0 + h - 12 - clamp(a / maxAlt, 0, 1) * (h - 24), xD = d => ax + clamp(d / range, 0, 1) * pw;
+    const gndNow = isFinite(v.haglFeet) ? Math.max(0, alt - v.haglFeet) : 0;
+    const ap = (window.geofs && geofs.autopilot) || {}, selAlt = ap.on && ap.values ? num(ap.values.altitude, NaN) : NaN;
+    const range = S.range, wps = NS.wps, gsx = NS.gs > 30 ? NS.gs : 250;
+    const ax = 38, x1 = W - 8, pw = x1 - ax;
+    const topZ = clamp(Math.round(h * 0.22), 36, 50), plotTop = y0 + topZ, plotBot = y0 + h - 16;
 
-    g.save();
-    g.fillStyle = '#02070a'; g.fillRect(x0, y0, x1 - x0, h);
-    g.strokeStyle = COL.dgrey; g.lineWidth = 1.5; g.strokeRect(x0, y0, x1 - x0, h);
-    g.beginPath(); g.rect(x0 + 1, y0 + 1, x1 - x0 - 2, h - 2); g.clip();
-    g.setLineDash([3, 5]); g.strokeStyle = 'rgba(154,163,173,.5)'; g.lineWidth = 1;
-    for (let a = 0; a <= maxAlt; a += (maxAlt > 30000 ? 20000 : 10000)) {
-      g.beginPath(); g.moveTo(ax - 4, yA(a)); g.lineTo(x1 - 4, yA(a)); g.stroke();
-      T(g, a === 0 ? '0' : String(a / 1000), ax - 8, yA(a) + 4, 12, COL.cyan, 'right');
+    // route distances
+    const cum = []; let c = 0, px = NS.lat, py = NS.lon;
+    for (let i = NS.leg; i < wps.length; i++) { c += distNm(px, py, wps[i].lat, wps[i].lon); px = wps[i].lat; py = wps[i].lon; cum.push({ w: wps[i], d: c }); }
+    const total = cum.length ? c : 0, terr = sampleTerrain(range, gndNow);
+    const cons = cum.filter(e => num(e.w.alt, 0) > 0);
+    let destG = 0;
+    if (cum.length) { const lw = cum[cum.length - 1].w, t = terrainFt(lw.lat, lw.lon); destG = t !== null ? Math.max(0, t) : terr[terr.length - 1]; }
+
+    // T/C, T/D, FAF
+    let cruise = Math.max(alt, isFinite(selAlt) ? selAlt : 0); cons.forEach(e => { cruise = Math.max(cruise, e.w.alt); });
+    let tocD = null, todD = null, fafD = null;
+    if (vs > 300 && cruise - alt > 500) tocD = (cruise - alt) / vs * gsx / 60; else cruise = alt;
+    if (cum.length && tocD !== null && tocD > total) tocD = null;
+    if (cum.length && vs > -300 && cruise - destG > 4000) {
+      const d = total - (cruise - destG - 1500) / 318;         // 3 degree descent to 1500 ft AGL
+      if (d > 0.5 && (tocD === null || d > tocD)) todD = d;
     }
-    g.setLineDash([]);
-    for (let d = 0; d <= range; d += range / 4) {      // distance ticks
-      g.strokeStyle = COL.dgrey; g.beginPath(); g.moveTo(xD(d), y0 + h - 12); g.lineTo(xD(d), y0 + h - 7); g.stroke();
-    }
-    // selected altitude
-    if (!isNaN(selAlt)) { g.strokeStyle = COL.cyan; g.lineWidth = 1.5; g.setLineDash([6, 4]); g.beginPath(); g.moveTo(ax, yA(selAlt)); g.lineTo(x1 - 4, yA(selAlt)); g.stroke(); g.setLineDash([]); }
-    // planned path
-    const wps = NS.wps, gsx = NS.gs > 30 ? NS.gs : 250;
-    if (wps.length && NS.leg < wps.length) {
-      g.strokeStyle = COL.magenta; g.lineWidth = 2.5; g.beginPath(); g.moveTo(ax, yA(alt));
-      let cum = 0, px = NS.lat, py = NS.lon, last = alt;
-      for (let i = NS.leg; i < wps.length; i++) {
-        cum += distNm(px, py, wps[i].lat, wps[i].lon); px = wps[i].lat; py = wps[i].lon;
-        const wa = num(wps[i].alt, 0); if (wa > 0) last = wa;
-        if (cum > range * 1.02) { g.lineTo(xD(range), yA(last)); break; }
-        g.lineTo(xD(cum), yA(last));
-        g.save(); g.strokeStyle = COL.magenta; g.fillStyle = '#000'; g.lineWidth = 1.5; g.beginPath(); g.arc(xD(cum), yA(last), 3, 0, 7); g.fill(); g.stroke(); g.restore();
+    if (cum.length) {
+      const named = cum.find(e => /FAF|^IF\d*$/i.test(String(e.w.ident || e.w.id || e.w.name || '')));
+      if (named) fafD = named.d;
+      else {
+        let best = null; cum.forEach(e => { const k = total - e.d; if (k >= 3 && k <= 12 && (best === null || Math.abs(k - 6) < Math.abs(total - best - 6))) best = e.d; });
+        fafD = best !== null ? best : (total > 6 ? total - 5 : null);
       }
+    }
+
+    // planned profile (knots)
+    const knots = [{ d: 0, a: alt }];
+    if (cons.length) cons.forEach(e => { if (e.d > knots[knots.length - 1].d) knots.push({ d: e.d, a: e.w.alt }); });
+    else if (cum.length) {
+      if (tocD !== null) knots.push({ d: tocD, a: cruise });
+      if (todD !== null) { knots.push({ d: todD, a: cruise }); knots.push({ d: total, a: destG }); }
+      else knots.push({ d: total, a: cruise });
+    }
+    const altAt = d => {
+      for (let i = 1; i < knots.length; i++) if (d <= knots[i].d) { const a = knots[i - 1], b = knots[i], f = b.d > a.d ? (d - a.d) / (b.d - a.d) : 0; return a.a + (b.a - a.a) * f; }
+      return knots[knots.length - 1].a;
+    };
+
+    // altitude scale
+    let lowA = Math.min(alt, Math.min.apply(null, terr)), highA = Math.max(alt, Math.max.apply(null, terr));
+    knots.forEach(k => { if (k.d <= range * 1.05) { lowA = Math.min(lowA, k.a); highA = Math.max(highA, k.a); } });
+    if (isFinite(selAlt)) highA = Math.max(highA, selAlt);
+    const lo = Math.max(0, Math.floor((lowA - 1500) / 2000) * 2000);
+    let hi = Math.ceil((highA + 1500) / 2000) * 2000; if (hi - lo < 6000) hi = lo + 6000;
+    const yA = a => plotBot - clamp((a - lo) / (hi - lo), -0.05, 1.05) * (plotBot - plotTop), xD = d => ax + clamp(d / range, 0, 1) * pw;
+    const step = hi - lo <= 12000 ? 2000 : hi - lo <= 24000 ? 4000 : 10000;
+
+    g.save(); g.beginPath(); g.rect(0, y0, W, h); g.clip();
+    g.fillStyle = '#000'; g.fillRect(0, y0, W, h);
+    seg(g, 0, y0 + 1, W, y0 + 1, '#e0e5ea', 1.8);
+
+    // altitude axis + grid
+    for (let a = Math.ceil(lo / step) * step; a <= hi; a += step) {
+      g.setLineDash([2, 6]); seg(g, ax, yA(a), x1, yA(a), '#2b3640', 1); g.setLineDash([]);
+      T(g, String(a), ax - 4, yA(a) + 4, 11, COL.cyan, 'right');
+    }
+    seg(g, ax, plotTop, ax, plotBot, COL.grey, 1.2);
+    // distance axis
+    for (let k = 0; k <= 4; k++) {
+      const d = range * k / 4, x = xD(d);
+      seg(g, x, plotBot, x, plotBot + 4, COL.green, 1.2); T(g, String(Math.round(d)), x, y0 + h - 3, 11, COL.green, 'center');
+    }
+
+    // terrain
+    g.beginPath(); g.moveTo(ax, plotBot);
+    terr.forEach((t, i) => g.lineTo(ax + pw * i / (terr.length - 1), yA(t)));
+    g.lineTo(x1, plotBot); g.closePath(); g.fillStyle = '#2faa3c'; g.fill();
+    g.beginPath(); terr.forEach((t, i) => { const x = ax + pw * i / (terr.length - 1); i ? g.lineTo(x, yA(t)) : g.moveTo(x, yA(t)); });
+    g.strokeStyle = '#8af09a'; g.lineWidth = 1.5; g.stroke();
+
+    // transition altitude
+    const ta = S.transAlt;
+    if (ta > lo && ta < hi) { g.setLineDash([8, 5]); seg(g, ax, yA(ta), x1, yA(ta), COL.amber, 1.4); g.setLineDash([]); T(g, 'TRANS ALT ' + ta, x1 - 2, yA(ta) - 3, 10, COL.amber, 'right'); }
+    // selected altitude
+    if (isFinite(selAlt)) {
+      g.setLineDash([9, 6]); seg(g, ax, yA(selAlt), x1, yA(selAlt), COL.magenta, 1.4); g.setLineDash([]);
+      T(g, String(Math.round(selAlt)), 3, y0 + 15, 13, COL.cyan, 'left', 600);
+    }
+
+    // waypoint drop lines + labels (FAF first so it keeps its place)
+    const labs = [];
+    if (fafD !== null && fafD <= range) labs.push({ d: fafD, a: 'FAF', b: '', col: COL.cyan, pri: 1 });
+    cum.forEach(e => { if (e.d <= range) { const cst = ndConstraint(e.w.alt); labs.push({ d: e.d, a: wpName(e.w), b: cst || '', col: COL.white, pri: 0, dim: !cst ? ndConstraint(Math.round(altAt(e.d) / 100) * 100) : '' }); } });
+    const drawn = [];
+    labs.sort((p, q) => q.pri - p.pri || p.d - q.d).forEach(L => {
+      const x = xD(L.d); if (drawn.some(dx => Math.abs(dx - x) < 40)) return;
+      drawn.push(x);
+      g.setLineDash([3, 6]); seg(g, x, y0 + topZ - 6, x, plotBot, L.col === COL.cyan ? COL.cyan : COL.white, 1.1); g.setLineDash([]);
+      T(g, L.a, x, y0 + 15, 12, L.col, 'center', 600);
+      if (L.b) T(g, L.b, x, y0 + 29, 11, COL.white, 'center'); else if (L.dim) T(g, L.dim, x, y0 + 29, 11, COL.grey, 'center');
+    });
+
+    // planned path (magenta) + waypoint marks
+    if (knots.length > 1) {
+      g.strokeStyle = COL.magenta; g.lineWidth = 2.4; g.beginPath(); g.moveTo(xD(0), yA(alt));
+      knots.forEach((k, i) => { if (i && k.d <= range) g.lineTo(xD(k.d), yA(k.a)); });
+      if (knots[knots.length - 1].d > range) g.lineTo(xD(range), yA(altAt(range)));
       g.stroke();
+      cum.forEach(e => { if (e.d <= range) { g.beginPath(); g.arc(xD(e.d), yA(altAt(e.d)), 3.2, 0, 7); g.fillStyle = '#000'; g.fill(); g.strokeStyle = COL.white; g.lineWidth = 1.5; g.stroke(); } });
     }
-    // V/S trend line
-    if (NS.gs > 30) {
-      const dd = range * 0.35, tmin = dd / gsx * 60, pa = clamp(alt + vs * tmin, 0, maxAlt);
-      g.strokeStyle = COL.green; g.lineWidth = 2; g.beginPath(); g.moveTo(ax, yA(alt)); g.lineTo(xD(dd), yA(pa)); g.stroke();
+    // T/C and T/D
+    [[tocD, 'T/C', cruise], [todD, 'T/D', cruise]].forEach(([d, l, a]) => {
+      if (d === null || d > range) return;
+      const x = xD(d), y = yA(a);
+      g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fillStyle = COL.green; g.fill();
+      T(g, l, x + 6, y - 6, 12, COL.green, 'left', 600);
+    });
+
+    // predicted (actual) path, white: current vertical speed until the selected altitude is captured
+    const vsNmin = gsx / 60;
+    g.strokeStyle = COL.white; g.lineWidth = 2; g.beginPath(); g.moveTo(xD(0), yA(alt));
+    for (let i = 1; i <= 48; i++) {
+      const d = range * i / 48; let a = alt + vs * (d / vsNmin);
+      if (isFinite(selAlt) && (selAlt - alt) * vs > 0) a = vs > 0 ? Math.min(a, selAlt) : Math.max(a, selAlt);
+      g.lineTo(xD(d), yA(a));
     }
-    // own-ship
-    g.fillStyle = COL.white; g.beginPath(); g.moveTo(ax + 1, yA(alt)); g.lineTo(ax - 11, yA(alt) - 6); g.lineTo(ax - 7, yA(alt)); g.lineTo(ax - 11, yA(alt) + 6); g.closePath(); g.fill();
+    g.stroke();
+
+    // own-ship + altitude readout
+    const oy = yA(alt);
+    poly(g, [[ax - 9, oy - 6], [ax + 3, oy], [ax - 9, oy + 6]], '#000', COL.white, 1.8);
+    T(g, String(Math.round(alt / 10) * 10), ax + 8, oy - 6, 12, COL.white, 'left', 600);
     g.restore();
-    T(g, 'VERT', x0 + 6, y0 + 15, 13, COL.white);
-    T(g, String(Math.round(alt)) + ' FT', x1 - 6, y0 + 15, 13, COL.green, 'right', 600);
+  }
+
+  /* ---------------- ND ---------------- */
+  function ndTabs(g, W, page) {
+    const w = 84, h = 22, y = 3, x = W / 2 - w;
+    [['MAP', x, 'map'], ['PLAN', x + w, 'plan']].forEach(([l, tx, id]) => {
+      const sel = page === id;
+      box(g, tx, y, w, h, sel ? '#1fae4a' : '#3b3f44', sel ? COL.magenta : '#6d747b', sel ? 2.5 : 1.5);
+      T(g, l, tx + w / 2, y + 17, 16, sel ? '#000' : '#cfd6dc', 'center', 600);
+    });
   }
 
   function drawND(g, W, PH) {
     updateNS();
-    const PRO = 124, cx = W / 2, cy = PH - PRO - 66, r = Math.max(150, Math.min(400, cy - 92)), range = S.range, ppn = r / range;
-    const ref = S.ndMode === 'trk' ? NS.trk : NS.hdg, h = ref * D2R;
+    const plan = S.ndPage === 'plan';
+    const VH = Math.round(PH * 0.33), sepY = PH - VH, cx = W / 2, cy = sepY - 76;
+    const r = Math.max(120, Math.min(430, cy - 100)), range = S.range;
+    const ref = S.ndMode === 'trk' ? NS.trk : NS.hdg, v = V();
+    const alt = num(v.altitude), vs = num(v.verticalSpeed !== undefined ? v.verticalSpeed : v.climbrate);
+    const wps = NS.wps, tgt = plan ? wps[NS.leg] : null;
+    const R = plan ? Math.max(100, Math.min(W / 2 - 10, (sepY - 48) / 2)) : r;
+    const mcy = plan ? 38 + (sepY - 38) / 2 : cy, pp = R / range;
+    const cLat = tgt ? tgt.lat : NS.lat, cLon = tgt ? tgt.lon : NS.lon, hr = plan ? 0 : ref * D2R, cref = plan ? 0 : ref;
+    const trkRel = angDiff(NS.trk, cref);
     const P = (lat, lon) => {
-      const dN = (lat - NS.lat) * 60, dE = (lon - NS.lon) * 60 * Math.cos(NS.lat * D2R);
-      return [cx + (dE * Math.cos(h) - dN * Math.sin(h)) * ppn, cy - (dE * Math.sin(h) + dN * Math.cos(h)) * ppn];
+      const dN = (lat - cLat) * 60, dE = (lon - cLon) * 60 * Math.cos(cLat * D2R);
+      return [cx + (dE * Math.cos(hr) - dN * Math.sin(hr)) * pp, mcy - (dE * Math.sin(hr) + dN * Math.cos(hr)) * pp];
     };
+    const own = P(NS.lat, NS.lon);
 
-    g.strokeStyle = COL.grey; g.lineWidth = 2; g.setLineDash([7, 9]);
-    g.beginPath(); g.arc(cx, cy, r * 0.5, Math.PI * 1.08, Math.PI * 1.92); g.stroke(); g.setLineDash([]);
-    T(g, String(range / 2), cx - 6, cy - r * 0.5 - 6, 20, COL.white, 'right');
+    // ---- range rings
+    g.save(); g.beginPath(); g.rect(0, plan ? 30 : 0, W, sepY - (plan ? 30 : 0)); g.clip();
+    g.strokeStyle = '#d5dbe0'; g.lineWidth = 1.5;
+    if (plan) { g.beginPath(); g.arc(cx, mcy, R * 0.5, 0, Math.PI * 2); g.stroke(); }
+    else [0.25, 0.5, 0.75].forEach(f => { g.beginPath(); g.arc(cx, cy, r * f, Math.PI - 0.17, Math.PI * 2 + 0.17); g.stroke(); });
+    g.restore();
+    T(g, String(range / 2), cx - 12, mcy - R * 0.5 - 6, 20, COL.white, 'right');
 
-    g.save(); g.beginPath(); g.rect(0, 70, W, cy + 8 - 70); g.clip(); g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
+    // ---- map layer
+    g.save(); g.beginPath(); g.rect(0, plan ? 30 : 84, W, sepY - (plan ? 30 : 84)); g.clip(); g.beginPath(); g.arc(cx, mcy, R, 0, Math.PI * 2); g.clip();
     g.strokeStyle = COL.white; g.lineWidth = 3;
     NS.rw.forEach(rw => {
       let a = P(rw.a[0], rw.a[1]), b = P(rw.b[0], rw.b[1]);
@@ -531,225 +699,284 @@
       g.lineWidth = 2;
       NS.aps.forEach((a, i) => {
         if (a.d > range * 1.05) return; const p = P(a.lat, a.lon);
-        g.strokeStyle = COL.cyan; g.beginPath(); g.arc(p[0], p[1], 7, 0, 7); g.stroke();
-        if (i < 14) T(g, a.id, p[0] + 10, p[1] + 5, 14, COL.cyan);
+        g.strokeStyle = COL.white; g.beginPath(); g.arc(p[0], p[1], 7, 0, 7); g.stroke();
+        if (i < 14) T(g, a.id, p[0] + 10, p[1] + 5, 14, COL.white);
       });
     }
     if (S.showSta) {
       NS.near.forEach((n, i) => {
         if (n.d > range * 1.05 || /AIRPORT|RNW|FIX|WPT/.test(n.type)) return;
         const p = P(n.lat, n.lon); navSymbol(g, n, p[0], p[1]);
-        if (i < 40 && n.id) T(g, n.id, p[0] + 10, p[1] + 5, 14, COL.cyan);
+        if (i < 40 && n.id) T(g, n.id, p[0] + 11, p[1] + 20, 14, COL.green);
       });
     }
-    const wps = NS.wps;
     if (wps.length) {
-      g.strokeStyle = COL.magenta; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, cy);
+      g.strokeStyle = COL.magenta; g.lineWidth = 2.6; g.beginPath(); g.moveTo(own[0], own[1]);
       for (let i = NS.leg; i < wps.length; i++) { const p = P(wps[i].lat, wps[i].lon); g.lineTo(p[0], p[1]); }
       g.stroke();
       if (S.showWpt) for (let i = NS.leg; i < wps.length; i++) {
-        const w = wps[i], p = P(w.lat, w.lon);
-        g.strokeStyle = i === NS.leg ? COL.magenta : COL.white; g.fillStyle = g.strokeStyle; g.lineWidth = 2;
-        g.beginPath(); g.moveTo(p[0], p[1] - 9); g.lineTo(p[0] + 5, p[1]); g.lineTo(p[0], p[1] + 9); g.lineTo(p[0] - 5, p[1]); g.closePath(); if (i === NS.leg) g.fill(); else g.stroke();
-        const nm = String(w.ident || w.id || w.name || ''); if (nm && nm !== 'FIX') T(g, nm, p[0] + 10, p[1] - 6, 15, i === NS.leg ? COL.magenta : COL.white, 'left', 600);
+        const w = wps[i], p = P(w.lat, w.lon), act = i === NS.leg, col = act ? COL.magenta : COL.white;
+        ndStar(g, p[0], p[1], 10, col);
+        const nm = String(w.ident || w.id || w.name || '');
+        if (nm && nm !== 'FIX') T(g, nm, p[0] + 11, p[1] + 24, 14, col, 'left');
+        const c = ndConstraint(w.alt); if (c) T(g, c, p[0] + 11, p[1] + 40, 14, COL.white, 'left');
       }
     }
     g.restore();
 
-    const trkRel = angDiff(NS.trk, ref);
-    g.save(); g.translate(cx, cy); g.rotate(trkRel * D2R);
-    g.strokeStyle = COL.white; g.lineWidth = 2; g.beginPath(); g.moveTo(0, -24); g.lineTo(0, -r); g.stroke();
-    for (let k = 1; k <= 3; k++) { const y = -r * k / 4; g.beginPath(); g.moveTo(-6, y); g.lineTo(6, y); g.stroke(); }
-    g.restore();
-    if (Math.abs(NS.turn) > 0.15 && NS.gs > 60) {
-      g.save(); g.strokeStyle = COL.green; g.lineWidth = 3; g.setLineDash([9, 7]); g.beginPath(); g.moveTo(cx, cy);
-      let x = 0, y = 0; const sp = NS.gs / 3600;
-      for (let t = 2; t <= 90; t += 2) { const th = (trkRel + NS.turn * t) * D2R; x += Math.sin(th) * sp * 2; y += Math.cos(th) * sp * 2; g.lineTo(cx + x * ppn, cy - y * ppn); if (Math.hypot(x, y) * ppn > r) break; }
-      g.stroke(); g.restore();
+    if (!plan) {
+      // dotted track line
+      g.save(); g.translate(cx, cy); g.rotate(trkRel * D2R);
+      g.setLineDash([2, 6]); g.strokeStyle = COL.white; g.lineWidth = 1.3; g.beginPath(); g.moveTo(0, -26); g.lineTo(0, -r); g.stroke();
+      g.restore();
+      // altitude-capture arc (green)
+      const ap = (window.geofs && geofs.autopilot) || {}, selAlt = ap.on && ap.values ? num(ap.values.altitude, NaN) : NaN;
+      if (isFinite(selAlt) && Math.abs(vs) > 200 && NS.gs > 60 && (selAlt - alt) * vs > 0 && Math.abs(selAlt - alt) > 150) {
+        const rad = Math.abs(selAlt - alt) / Math.abs(vs) * NS.gs / 60 * pp;
+        if (rad < r * 0.98 && rad > 30) {
+          const c0 = (trkRel - 90) * D2R;
+          g.save(); g.strokeStyle = COL.green; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, rad, c0 - 0.3, c0 + 0.3); g.stroke(); g.restore();
+        }
+      }
+      // turn trend
+      if (Math.abs(NS.turn) > 0.15 && NS.gs > 60) {
+        g.save(); g.strokeStyle = COL.green; g.lineWidth = 2.5; g.setLineDash([9, 7]); g.beginPath(); g.moveTo(cx, cy);
+        let x = 0, y = 0; const sp = NS.gs / 3600;
+        for (let t = 2; t <= 90; t += 2) { const th = (trkRel + NS.turn * t) * D2R; x += Math.sin(th) * sp * 2; y += Math.cos(th) * sp * 2; g.lineTo(cx + x * pp, cy - y * pp); if (Math.hypot(x, y) * pp > r) break; }
+        g.stroke(); g.restore();
+      }
     }
 
-    [0, 1].forEach(i => {
-      const n = NS.tuned[i]; if (!n) return;
-      if (distNm(NS.lat, NS.lon, n.lat, n.lon) > 130) return;
-      vorPointer(g, cx, cy, angDiff(brg(NS.lat, NS.lon, n.lat, n.lon), ref), r * 0.42, i === 1);
-    });
-
-    g.save(); g.translate(cx, cy); g.strokeStyle = COL.white; g.lineWidth = 2;
-    g.beginPath(); g.arc(0, 0, r, -Math.PI * 0.5 - 1.45, -Math.PI * 0.5 + 1.45); g.stroke();
+    // ---- compass (arc on MAP, full rose on PLAN)
+    g.save(); g.beginPath(); g.rect(0, 0, W, sepY); g.clip();
+    g.translate(cx, mcy); g.strokeStyle = COL.white; g.lineWidth = 1.8;
+    g.beginPath(); if (plan) g.arc(0, 0, R, 0, Math.PI * 2); else g.arc(0, 0, R, -Math.PI * 0.5 - 1.4, -Math.PI * 0.5 + 1.4); g.stroke();
+    const lim = plan ? 181 : 80;
     for (let a = 0; a < 360; a += 5) {
-      const rel = angDiff(a, ref); if (Math.abs(rel) > 83) continue;
-      const rad = (rel - 90) * D2R, len = a % 10 === 0 ? 16 : 8;
-      g.beginPath(); g.moveTo(Math.cos(rad) * r, Math.sin(rad) * r); g.lineTo(Math.cos(rad) * (r - len), Math.sin(rad) * (r - len)); g.stroke();
-      if (a % 30 === 0) { g.save(); g.translate(Math.cos(rad) * (r - 36), Math.sin(rad) * (r - 36)); g.rotate(rel * D2R); T(g, String(a / 10), 0, 9, 25, COL.white, 'center'); g.restore(); }
+      const rel = angDiff(a, cref); if (Math.abs(rel) > lim) continue;
+      const rad = (rel - 90) * D2R, len = a % 10 === 0 ? 17 : 9;
+      g.beginPath(); g.moveTo(Math.cos(rad) * R, Math.sin(rad) * R); g.lineTo(Math.cos(rad) * (R - len), Math.sin(rad) * (R - len)); g.stroke();
+      if (a % 30 === 0) {
+        g.save(); g.translate(Math.cos(rad) * (R - 38), Math.sin(rad) * (R - 38)); g.rotate(rel * D2R);
+        T(g, plan && a % 90 === 0 ? 'NESW'[a / 90] : String(a / 10), 0, 8, 22, COL.white, 'center'); g.restore();
+      }
     }
-    const brel = angDiff(NS.apHdg(), ref);
-    if (Math.abs(brel) < 83) { g.save(); g.rotate(brel * D2R); headingBug(g, r); g.restore(); }
-    if (S.ndMode === 'hdg' && Math.abs(trkRel) < 83 && NS.gs > 30) {
-      g.save(); g.rotate(trkRel * D2R); g.strokeStyle = COL.green; g.lineWidth = 3;
-      g.beginPath(); g.moveTo(0, -r); g.lineTo(-7, -r - 11); g.lineTo(7, -r - 11); g.closePath(); g.stroke(); g.restore();
+    if (!plan) {
+      const brel = angDiff(NS.apHdg(), ref);
+      if (Math.abs(brel) < 80) { g.save(); g.rotate(brel * D2R); headingBug(g, r); g.restore(); }
     }
     g.restore();
 
-    g.strokeStyle = COL.white; g.lineWidth = 3; g.beginPath();
-    g.moveTo(cx, cy - 26); g.lineTo(cx - 17, cy + 14); g.lineTo(cx + 17, cy + 14); g.closePath(); g.stroke();
-    g.beginPath(); g.moveTo(cx, cy + 14); g.lineTo(cx, cy + 30); g.stroke();
+    // ---- own-ship
+    if (plan) {
+      g.save(); g.translate(own[0], own[1]); g.rotate(NS.hdg * D2R);
+      poly(g, [[0, -16], [-11, 11], [11, 11]], '#000', COL.white, 2.2); seg(g, 0, 11, 0, 19, COL.white, 2.2);
+      g.restore();
+    } else {
+      g.save(); g.setLineDash([1.5, 6]); g.strokeStyle = COL.white; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, 25, 0, Math.PI * 2); g.stroke(); g.restore();
+      poly(g, [[cx, cy - 22], [cx - 14, cy + 14], [cx + 14, cy + 14]], '#000', COL.white, 2.2);
+      seg(g, cx, cy + 14, cx, cy + 24, COL.white, 2.2);
+      let xtk = 0;
+      if (NS.leg > 0 && wps[NS.leg] && wps[NS.leg - 1]) {
+        const a = wps[NS.leg - 1], b = wps[NS.leg];
+        const d13 = distNm(a.lat, a.lon, NS.lat, NS.lon) / 3440.065, t13 = brg(a.lat, a.lon, NS.lat, NS.lon), t12 = brg(a.lat, a.lon, b.lat, b.lon);
+        xtk = Math.asin(Math.sin(d13) * Math.sin((t13 - t12) * D2R)) * 3440.065;
+      }
+      T(g, Math.abs(xtk).toFixed(1), cx, cy + 42, 17, COL.white, 'center');
+      const rnp = alt > 10000 ? '2.00' : '1.00';
+      T(g, 'RNP', cx - 30, cy + 58, 13, COL.green, 'center', 600); T(g, rnp, cx - 30, cy + 73, 14, COL.green, 'center', 600);
+      T(g, 'ANP', cx + 30, cy + 58, 13, COL.green, 'center', 600); T(g, '0.03', cx + 30, cy + 73, 14, COL.green, 'center', 600);
 
-    g.fillStyle = COL.bg; g.strokeStyle = COL.white; g.lineWidth = 2; g.fillRect(cx - 38, 8, 76, 40); g.strokeRect(cx - 38, 8, 76, 40);
-    T(g, String(Math.round(ref) % 360).padStart(3, '0'), cx, 41, 34, COL.white, 'center', 600);
-    T(g, S.ndMode === 'trk' ? 'TRK' : 'HDG', cx - 46, 40, 28, COL.green, 'right', 600); T(g, 'MAG', cx + 46, 40, 28, COL.green, 'left', 600);
-    g.fillStyle = COL.white; g.beginPath(); g.moveTo(cx - 9, 52); g.lineTo(cx + 9, 52); g.lineTo(cx, 64); g.closePath(); g.fill();
-    T(g, 'GS', 8, 28, 20, COL.white); T(g, String(Math.round(NS.gs)), 44, 28, 28, COL.white, 'left', 600);
-    T(g, 'TAS', 8, 56, 17, COL.white); T(g, String(Math.round(NS.tas)), 44, 56, 24, COL.white, 'left', 600);
+      // header: TRK/HDG [box] MAG
+      g.fillStyle = COL.bg; g.strokeStyle = COL.white; g.lineWidth = 2; g.fillRect(cx - 32, 30, 64, 34); g.strokeRect(cx - 32, 30, 64, 34);
+      T(g, String(Math.round(ref) % 360).padStart(3, '0'), cx, 58, 28, COL.white, 'center', 600);
+      T(g, S.ndMode === 'trk' ? 'TRK' : 'HDG', cx - 40, 56, 22, COL.green, 'right', 600); T(g, 'MAG', cx + 40, 56, 22, COL.green, 'left', 600);
+      g.fillStyle = COL.white; g.beginPath(); g.moveTo(cx - 8, 68); g.lineTo(cx + 8, 68); g.lineTo(cx, 79); g.closePath(); g.fill();
+    }
+
+    // ---- corner data
+    T(g, 'GS', 6, 22, 16, COL.white); T(g, String(Math.round(NS.gs)), 30, 22, 24, COL.white, 'left', 600);
+    T(g, 'TAS', 6, 46, 14, COL.white); T(g, String(Math.round(NS.tas)), 34, 46, 21, COL.white, 'left', 600);
+    box(g, 96, 6, 54, 40, '#000', COL.white, 1.5);
+    T(g, 'RANGE', 123, 19, 10, COL.white, 'center'); T(g, String(range), 123, 41, 22, COL.white, 'center', 600);
     if (wps[NS.leg]) {
       const w = wps[NS.leg], d = distNm(NS.lat, NS.lon, w.lat, w.lon), eta = new Date(Date.now() + (NS.gs > 30 ? d / NS.gs * 3600e3 : 0));
       const hhmm = String(eta.getUTCHours()).padStart(2, '0') + String(eta.getUTCMinutes()).padStart(2, '0');
-      T(g, String(w.ident || w.id || w.name || 'WPT'), W - 8, 26, 24, COL.magenta, 'right', 600);
-      T(g, hhmm + '.' + Math.floor(eta.getUTCSeconds() / 6) + 'z', W - 8, 52, 24, COL.white, 'right');
-      T(g, d.toFixed(1) + 'NM', W - 8, 78, 24, COL.white, 'right');
+      T(g, String(w.ident || w.id || w.name || 'WPT'), W - 8, 22, 22, COL.magenta, 'right', 600);
+      T(g, hhmm + '.' + Math.floor(eta.getUTCSeconds() / 6) + 'z', W - 8, 46, 21, COL.white, 'right');
+      T(g, d.toFixed(1) + 'NM', W - 8, 69, 21, COL.white, 'right');
     }
-    let ly = cy - 122; [['ARPT', S.showArpt], ['WPT', S.showWpt], ['STA', S.showSta]].forEach(([s, on]) => { if (on) { T(g, s, 8, ly, 17, COL.cyan); ly += 20; } });
+    let ly = Math.max(96, cy - 150); [['ARPT', S.showArpt], ['WPT', S.showWpt], ['STA', S.showSta]].forEach(([s, on]) => { if (on) { T(g, s, 8, ly, 16, COL.cyan); ly += 19; } });
+    // VOR L / VOR R read-outs (no needles)
+    const vb = sepY - 58;
     [[0, 8, 'left', 'VOR L'], [1, W - 8, 'right', 'VOR R']].forEach(([i, x, al, lab]) => {
       const n = NS.tuned[i], d = n ? distNm(NS.lat, NS.lon, n.lat, n.lon) : 999, hasDme = n && /DME|VORTAC|TACAN/.test(n.type);
-      T(g, lab, x, cy + 16, 22, COL.green, al, 600);
-      T(g, n && d <= 130 ? n.id : '---', x, cy + 38, 22, COL.green, al, 600);
-      T(g, 'DME ' + (n && hasDme && d <= 130 ? d.toFixed(1) : '---'), x, cy + 60, 22, COL.green, al, 600);
+      T(g, lab, x, vb, 18, COL.green, al, 600);
+      T(g, n && d <= 130 ? n.id : '---', x, vb + 20, 18, COL.green, al, 600);
+      T(g, 'DME ' + (n && hasDme && d <= 130 ? d.toFixed(1) : '---'), x, vb + 40, 18, COL.green, al, 600);
     });
 
-    drawVert(g, W, PH - PRO + 6, PRO - 12);
+    drawVert(g, W, sepY, VH);
+    ndTabs(g, W, plan ? 'plan' : 'map');
   }
 
-  /* ================================================================== *
-   * EICAS  -- virtual pane W x PH (W = 512); extra height is spread between the groups
-   * ================================================================== */
-  function gaugeArc(g, cx, cy, r, val, max, red, fmt, marks) {
-    const a0 = 135 * D2R, sw = 270 * D2R;
-    const fillTo = a0 + sw * clamp(val / max, 0, 1);
-    if (fillTo > a0 + 0.01) { g.fillStyle = '#5b5f64'; g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, r - 1, a0, fillTo); g.closePath(); g.fill(); }
-    g.lineWidth = 3; g.strokeStyle = COL.white; g.beginPath(); g.arc(cx, cy, r, a0, a0 + sw); g.stroke();
-    g.strokeStyle = COL.red; g.lineWidth = 6; g.beginPath(); g.arc(cx, cy, r, a0 + sw * red / max, a0 + sw); g.stroke();
-    if (marks) {
-      let lane = 0;
-      marks.slice().sort((p, q) => q.v - p.v).forEach(m => {
-        const a = a0 + sw * clamp(m.v / max, 0, 1), c = Math.cos(a), sn = Math.sin(a), col = m.on ? COL.green : (m.col || COL.white);
-        g.strokeStyle = col; g.lineWidth = m.on ? 3 : 2; g.beginPath();
-        if (m.inner) { g.moveTo(cx + c * (r - 11), cy + sn * (r - 11)); g.lineTo(cx + c * (r - 3), cy + sn * (r - 3)); g.stroke();
-                       T(g, m.l, cx + c * (r - 3) - 16, cy + sn * (r - 3) + 12, 10, col, 'center', 700); }
-        else { g.moveTo(cx + c * (r + 3), cy + sn * (r + 3)); g.lineTo(cx + c * (r + 10), cy + sn * (r + 10)); g.stroke();
-               const lr = r + 16 + (lane++ % 2) * 9;
-               T(g, m.l, cx + c * lr, cy + sn * lr + 4, 10, col, 'center', 700); }
-      });
-    }
-    const na = a0 + sw * clamp(val / max, 0, 1);
-    g.strokeStyle = val > red ? COL.red : COL.white; g.lineWidth = 4;
-    g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(na) * (r - 2), cy + Math.sin(na) * (r - 2)); g.stroke();
-    g.fillStyle = '#000'; g.strokeStyle = COL.white; g.lineWidth = 2;
-    g.fillRect(cx - 6, cy - r * 0.56, r * 1.12, 28); g.strokeRect(cx - 6, cy - r * 0.56, r * 1.12, 28);
-    T(g, fmt(val), cx - 6 + r * 1.12 - 5, cy - r * 0.56 + 22, 23, val > red ? COL.red : COL.white, 'right', 600);
+  /* ------------------------------------------------------------- EICAS --- */
+  // 270-degree dial: starts at 9 o'clock, runs anticlockwise through the bottom to 12 o'clock; value box on the right
+  function eicasDial(g, cx, cy, val, max, red, fmt, tick) {
+    const r = 52, a0 = Math.PI, sw = Math.PI * 1.5, ang = x => a0 - sw * clamp(x / max, 0, 1);
+    if (val > 0.01) { g.fillStyle = '#6a6e73'; g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, r - 1, a0, ang(val), true); g.closePath(); g.fill(); }
+    g.strokeStyle = COL.white; g.lineWidth = 1.6; g.beginPath(); g.arc(cx, cy, r, a0, a0 - sw, true); g.stroke();
+    if (red < max) { g.strokeStyle = COL.red; g.lineWidth = 4; g.beginPath(); g.arc(cx, cy, r, ang(red), a0 - sw, true); g.stroke(); }
+    if (tick) { const a = ang(tick); seg(g, cx + Math.cos(a) * (r - 7), cy + Math.sin(a) * (r - 7), cx + Math.cos(a) * (r + 5), cy + Math.sin(a) * (r + 5), COL.green, 2.5); }
+    const na = ang(val); seg(g, cx, cy, cx + Math.cos(na) * (r - 2), cy + Math.sin(na) * (r - 2), val > red ? COL.red : COL.white, 2);
+    box(g, cx - 10, cy - 13, 61, 26, '#000', COL.white, 1.6);
+    T(g, fmt(val), cx + 46, cy + 8, 23, val > red ? COL.red : COL.white, 'right', 600);
+  }
+  function eicasVal(g, x, yc, w, str, col) {
+    box(g, x, yc - 12, w, 24, '#000', COL.white, 1.5);
+    T(g, str, x + w - 5, yc + 8, 21, col || COL.white, 'right', 600);
   }
 
   function drawEICAS(g, W, PH) {
     const e = engines(), s = gearFlaps(), v = V(), ctl = window.controls || {}, inst = geofs.aircraft.instance, fu = fuelData();
     updateNS();
-    const dy = Math.max(0, PH - 512);
+    const RW = 457, RH = 686, k = Math.min(W / RW, PH / RH);
     const alt = num(v.altitude), vs = num(v.verticalSpeed !== undefined ? v.verticalSpeed : v.climbrate), ground = !!inst.groundContact;
+    g.save(); g.translate((W - RW * k) / 2, (PH - RH * k) / 2); g.scale(k, k);
 
-    // ---- top group: TAT, thrust mode, N1, EGT, CAS messages
+    // ---- TAT + thrust mode / limit (FMC link kept)
     const sat = alt < 36089 ? 15 - 1.98 * alt / 1000 : -56.5, mach = clamp(NS.tas / (38.97 * Math.sqrt(sat + 273.15)), 0, 2);
     const tat = (sat + 273.15) * (1 + 0.19 * mach * mach) - 273.15;
-    T(g, 'TAT', 8, 24, 19, COL.cyan); T(g, (tat >= 0 ? '+' : '') + Math.round(tat) + 'c', 52, 24, 21, COL.green, 'left', 600);
+    T(g, 'TAT', 6, 13, 11, COL.cyan); T(g, (tat >= 0 ? '+' : '') + Math.round(tat) + 'c', 30, 13, 13, COL.green, 'left', 600);
     let mode = ground ? ['TO', 104.5] : (vs > 500 ? ['CLB', 96.0] : ['CRZ', 92.0]);
     const th = thrustSel(ground);
     if (th && mode[0] !== 'CRZ') {
       const dto = ground && th.flexOn && th.assumed !== null;
       mode = [(dto ? 'D-' : '') + mode[0] + (th.derate > 0 ? '-' + th.derate : ''), mode[1] * th.limit];
-      if (dto) T(g, th.assumed + 'c', 198, 24, 21, COL.green, 'left', 600);
+      if (dto) T(g, th.assumed + 'c', 150, 13, 13, COL.green, 'left', 600);
     }
-    T(g, mode[0], 156, 24, 22, COL.green, 'center', 600);
+    T(g, mode[0], 114, 13, 13, COL.green, 'center', 600);
 
-    const f1 = th ? th.f1 : Math.sqrt(24 / 26), f2 = th ? th.f2 : Math.sqrt(22 / 26);
-    const dFac = th ? [1, f1, f2][clamp(th.derate, 0, 2)] : 1;
-    const act = ground ? (th && th.flexOn && th.assumed !== null ? 'D' : ['TO', '1', '2'][th ? th.derate : 0] || 'TO') : (vs > 500 ? 'CL' : '');
-    const marks = [
-      { v: 104.5, l: 'TO', k: 'TO' }, { v: 104.5 * f1, l: 'D1', k: '1' }, { v: 104.5 * f2, l: 'D2', k: '2' },
-      { v: 96.0 * dFac, l: 'CLB', k: 'CL', inner: true, col: COL.cyan }];
-    if (th && th.assumed !== null && th.flexLimit) marks.push({ v: 104.5 * th.flexLimit, l: 'D', k: 'D', col: COL.amber });
-    marks.forEach(m => { m.on = m.k === act; });
-    [92, 222].forEach((x, i) => {
-      T(g, mode[1].toFixed(1), x + 10, 40, 21, COL.green, 'center', 600);
-      gaugeArc(g, x, 100, 46, e[i].n1, 110, 104, n => n.toFixed(1), marks);
-      gaugeArc(g, x, 202, 46, e[i].egt, 1000, 930, n => String(Math.round(n)));
+    // ---- dials: TPR / N1 / EGT / N2
+    const cols = [64, 180], rowY = [60, 150, 242, 332];
+    const tprOf = x => (x.run ? 1.0 + 0.55 * x.n1 / 100 : 0);
+    [0, 1].forEach(i => {
+      eicasDial(g, cols[i], rowY[0], tprOf(e[i]), 1.8, 1.65, x => (x < 0.05 ? '0.0' : x.toFixed(2)));
+      eicasDial(g, cols[i], rowY[1], e[i].n1, 110, 104, x => x.toFixed(1), mode[1]);
+      eicasDial(g, cols[i], rowY[2], e[i].egt, 1000, 930, x => String(Math.round(x)));
+      eicasDial(g, cols[i], rowY[3], e[i].n2, 120, 105, x => x.toFixed(1));
     });
-    T(g, 'N1', 157, 156, 20, COL.cyan, 'center'); T(g, 'EGT', 157, 258, 20, COL.cyan, 'center');
+    [['TPR', 0], ['N1', 1], ['EGT', 2], ['N2', 3]].forEach(([l, i]) => T(g, l, 118, rowY[i] + 58, 12, COL.cyan, 'center'));
 
+    // ---- N3 / FF / oil / vibration, with the two vertical guide lines
+    seg(g, 85, 468, 85, 684, COL.white, 1.2); seg(g, 144, 468, 144, 684, COL.white, 1.2);
+    const n3 = x => (x.run ? 60 + 0.4 * x.n1 : 0), rowTxt = (l, y) => T(g, l, 114.5, y + 4, 12, COL.cyan, 'center');
+    eicasVal(g, 15, 418, 60, n3(e[0]).toFixed(1)); eicasVal(g, 152, 418, 60, n3(e[1]).toFixed(1)); rowTxt('N3', 418);
+    eicasVal(g, 15, 453, 60, e[0].ff.toFixed(1)); eicasVal(g, 152, 453, 60, e[1].ff.toFixed(1)); rowTxt('FF', 453);
+    poly(g, [[93, 453], [100, 449], [100, 457]], COL.white); poly(g, [[136, 453], [129, 449], [129, 457]], COL.white);
+    eicasVal(g, 39, 497, 42, String(Math.round(e[0].oilP))); eicasVal(g, 151, 497, 42, String(Math.round(e[1].oilP)));
+    T(g, 'OIL', 114.5, 493, 11, COL.cyan, 'center'); T(g, 'PRESS', 114.5, 507, 11, COL.cyan, 'center');
+    eicasVal(g, 39, 570, 34, String(Math.round(e[0].oilT))); eicasVal(g, 151, 570, 40, String(Math.round(e[1].oilT)));
+    T(g, 'OIL', 114.5, 566, 11, COL.cyan, 'center'); T(g, 'TEMP', 114.5, 580, 11, COL.cyan, 'center');
+    eicasVal(g, 18, 615, 56, e[0].run ? '100' : '0'); eicasVal(g, 153, 615, 56, e[1].run ? '100' : '0'); rowTxt('OIL QTY', 615);
+    eicasVal(g, 18, 662, 56, e[0].vib.toFixed(1)); eicasVal(g, 153, 662, 56, e[1].vib.toFixed(1)); rowTxt('VIB', 662);
+    poly(g, [[93, 662], [100, 658], [100, 666]], COL.white); poly(g, [[136, 662], [129, 658], [129, 666]], COL.white);
+
+    // ---- CAS messages
     const msgs = [];
-    if (fu && fu.left <= 0) { msgs.push(['FUEL PRESS ENG L+R', 'a']); msgs.push(['ENG SHUTDOWN', 'r']); }
+    if (fu && fu.left <= 0) { msgs.push(['FUEL PRESS ENG L+R', 'r']); msgs.push(['ENG SHUTDOWN', 'r']); }
     else if (fu && fu.left < fu.cap * 0.1) msgs.push(['FUEL QTY LOW', 'a']);
     if (s.gear > 0.01 && s.gear < 0.99 && !ground) msgs.push(['GEAR DISAGREE', 'a']);
     if (ctl.parkingBrake || v.parkingBrake) msgs.push(['PARKING BRAKE', 'a']);
     if (ctl.airbrakes && ctl.airbrakes.position > 0.05) msgs.push(['SPEEDBRAKES EXTENDED', 'a']);
     if (!e[0].run && !e[1].run && v.enginesOn === false && !(fu && fu.left <= 0)) msgs.push(['ENG SHUTDOWN', 'a']);
     if (!fu) msgs.push(['FUEL DATA NO MOD', 'a']);
-    const room = Math.max(0, 8 - msgs.length);
+    const room = Math.max(0, 7 - msgs.length);
     if (room) recentAnnounces().slice(-room).forEach(t => msgs.push([t, 'm']));
-    msgs.slice(0, 8).forEach((m, i) => T(g, m[0], 300, 44 + i * 25, 21, m[1] === 'r' ? COL.red : m[1] === 'm' ? COL.white : COL.amber, 'left'));
-    T(g, 'PG 1', 504, 214, 15, COL.white, 'right');
+    msgs.slice(0, 7).forEach((m, i) => T(g, m[0], m[1] === 'm' ? 263 : 257, 20 + i * 18.5, 16, m[1] === 'r' ? COL.red : m[1] === 'm' ? '#f7a600' : COL.amber, 'left'));
 
-    // ---- middle group: N2 / FF / oil / vibration, GEAR, FLAPS
-    g.save(); g.translate(0, dy * 0.45);
-    const rows = [['N2', i => e[i].n2.toFixed(1), 282], ['FF', i => e[i].ff.toFixed(2), 304], ['OIL PRESS', i => String(Math.round(e[i].oilP)), 326],
-                  ['OIL TEMP', i => String(Math.round(e[i].oilT)), 346], ['OIL QTY', i => (e[i].run ? '18' : '0'), 366], ['VIB', i => e[i].vib.toFixed(1), 388]];
-    rows.forEach(([lab, f, y]) => {
-      T(g, lab, 157, y, 17, COL.cyan, 'center');
-      T(g, f(0), 106, y, 21, e[0].run || lab === 'VIB' ? COL.white : COL.amber, 'right', 600);
-      T(g, f(1), 208, y, 21, e[1].run || lab === 'VIB' ? COL.white : COL.amber, 'left', 600);
-    });
-    const down = s.gear <= 0.01, transit = s.gear > 0.01 && s.gear < 0.99;
-    if (down) { g.strokeStyle = COL.green; g.lineWidth = 2; g.strokeRect(330, 226, 64, 28); T(g, 'DOWN', 362, 248, 22, COL.green, 'center', 600); }
-    else if (transit) { g.strokeStyle = COL.red; g.lineWidth = 2; g.strokeRect(330, 226, 64, 28); T(g, 'TRANSIT', 362, 247, 18, COL.red, 'center', 600); }
-    T(g, 'GEAR', 362, 276, 18, COL.white, 'center');
-    const para = (x, y) => { g.beginPath(); g.moveTo(x + 5, y); g.lineTo(x + 19, y); g.lineTo(x + 14, y + 16); g.lineTo(x, y + 16); g.closePath(); g.fill(); };
-    if (down || transit) { g.fillStyle = down ? COL.orange : COL.red; para(304, 288); para(396, 288); }
-    const deg = [0, 1, 5, 15, 20, 25, 30], near = f => deg.reduce((a, b) => (Math.abs(b - f * 30) < Math.abs(a - f * 30) ? b : a));
-    const bx = [332, 382], top = 288, hgt = 76;
-    g.strokeStyle = COL.white; g.lineWidth = 2; bx.forEach(x => g.strokeRect(x, top, 14, hgt));
-    g.fillStyle = COL.green; g.globalAlpha = 0.55; bx.forEach(x => g.fillRect(x + 2, top + 2, 10, (hgt - 4) * s.flap)); g.globalAlpha = 1;
-    g.fillStyle = COL.magenta; bx.forEach((x, k) => { const y = top + (hgt - 4) * s.flapTgt; g.beginPath(); g.moveTo(k ? x + 14 : x, y); g.lineTo(k ? x + 24 : x - 10, y - 5); g.lineTo(k ? x + 24 : x - 10, y + 5); g.closePath(); g.fill(); });
-    g.save(); g.translate(364, top + hgt / 2); g.rotate(-Math.PI / 2); T(g, 'FLAPS', 0, 5, 17, COL.cyan, 'center'); g.restore();
-    T(g, String(near(s.flapTgt)), 416, top + hgt - 6, 28, Math.abs(s.flap - s.flapTgt) > 0.01 ? COL.magenta : COL.green, 'left', 600);
+    // ---- APU / STATUS
+    if (ground) T(g, 'APU RUNNING', 257, 201, 17, COL.white, 'left');
+    T(g, 'STATUS', 352, 222, 11, COL.cyan, 'center');
+    box(g, 334, 230, 36, 22, '#000', COL.white, 1.3);
+    g.save(); g.beginPath(); g.rect(335, 231, 34, 20); g.clip();
+    for (let x = 320; x < 380; x += 6) seg(g, x, 252, x + 22, 230, COL.white, 1);
     g.restore();
 
-    // ---- bottom group: cabin pressure + fuel
-    g.save(); g.translate(0, dy * 0.9);
-    const cab = NS.cab, pr = h => Math.pow(1 - 6.8756e-6 * h, 5.2559), dp = Math.max(0, (pr(cab.alt) - pr(alt)) * 14.696);
-    const duct = e.map(x => (x.run ? 30 : 0));
-    T(g, String(duct[0]), 78, 430, 20, duct[0] ? COL.white : COL.amber, 'right', 600); T(g, 'DUCT PRESS', 150, 430, 17, COL.cyan, 'center'); T(g, String(duct[1]), 222, 430, 20, duct[1] ? COL.white : COL.amber, 'left', 600);
-    T(g, 'CAB ALT', 8, 458, 15, COL.cyan); T(g, String(Math.round(cab.alt / 10) * 10), 112, 458, 20, COL.white, 'right', 600);
-    T(g, 'RATE', 124, 458, 15, COL.cyan); T(g, String(Math.round(cab.rate / 10) * 10), 204, 458, 20, COL.white, 'right', 600);
-    T(g, 'LDG ALT', 8, 486, 15, COL.cyan); T(g, String(cab.ldg), 112, 486, 20, COL.white, 'right', 600);
-    T(g, 'ΔP', 124, 486, 15, COL.cyan); T(g, dp.toFixed(1), 204, 486, 20, COL.white, 'right', 600);
-    T(g, 'AUTO', 8, 506, 12, COL.green);
-    [['FWD', 228], ['AFT', 272]].forEach(([lab, x]) => {
-      T(g, lab, x, 446, 13, COL.cyan, 'center');
-      g.strokeStyle = COL.white; g.lineWidth = 2; g.beginPath(); g.arc(x, 476, 13, Math.PI, 0); g.stroke();
-      const ang = Math.PI * (1 - clamp(0.2 + dp / 12, 0, 1)); g.beginPath(); g.moveTo(x, 476); g.lineTo(x + Math.cos(ang) * 11, 476 - Math.sin(ang) * 11); g.stroke();
-      T(g, 'OP', x - 13, 494, 10, COL.white, 'center'); T(g, 'CL', x + 13, 494, 10, COL.white, 'center');
+    // ---- GEAR
+    const down = s.gear <= 0.01, transit = s.gear > 0.01 && s.gear < 0.99;
+    [[296, 28], [377, 26]].forEach(([x, w]) => {
+      if (down) { box(g, x, 258, w, 23, '#000', COL.green, 1.6); T(g, 'DN', x + w / 2, 276, 15, COL.green, 'center', 600); }
+      else if (transit) { box(g, x, 258, w, 23, '#000', COL.red, 1.6); }
     });
-    g.strokeStyle = COL.cyan; g.lineWidth = 2; g.strokeRect(300, 396, 206, 40);
-    g.fillStyle = COL.bg; g.fillRect(360, 390, 86, 12); T(g, 'FUEL QTY', 403, 404, 16, COL.cyan, 'center');
-    let L = '--.-', C = '--.-', R = '--.-', tot = '--.-', rem = '--.-';
+    T(g, 'GEAR', 347, 276, 12, COL.cyan, 'center');
+
+    // ---- FLAPS (two bars, FLAPS letters between, magenta target line, detent number)
+    const bars = [318, 356], fTop = 313, fBot = 397, y1 = 330;
+    bars.forEach((x, i) => {
+      box(g, x, fTop, 20, fBot - fTop, '#8c8f93'); box(g, x, y1, 20, fBot - y1, '#f2f4f6', COL.white, 1.2);
+      seg(g, x + (i ? 2 : 2), i ? fTop + 6 : fTop + 6, x + 18, i ? fTop + 3 : fTop + 3, COL.green, 2);
+      const yt = y1 + s.flapTgt * (fBot - y1 - 2), ya = y1 + s.flap * (fBot - y1 - 2);
+      if (Math.abs(s.flap - s.flapTgt) > 0.01) seg(g, x, ya, x + 20, ya, COL.green, 2);
+      seg(g, x - 2, yt, x + 22, yt, COL.magenta, 2);
+    });
+    'FLAPS'.split('').forEach((c, i) => T(g, c, 347, 326 + i * 13, 12, COL.cyan, 'center'));
+    const deg = [0, 1, 5, 15, 20, 25, 30], near = f => deg.reduce((a, b) => (Math.abs(b - f * 30) < Math.abs(a - f * 30) ? b : a));
+    T(g, String(near(s.flapTgt)), 384, y1 + s.flapTgt * (fBot - y1 - 2) + 6, 16, Math.abs(s.flap - s.flapTgt) > 0.01 ? COL.magenta : COL.green, 'left', 600);
+
+    // ---- STAB
+    const stab = clamp(5 + num(ctl.elevatorTrim, 0) * 10, 0, 15);
+    'STAB'.split('').forEach((c, i) => T(g, c, 318, 418 + i * 13.5, 12, COL.cyan, 'center'));
+    T(g, 'ND', 283, 411, 11, COL.white, 'center'); T(g, 'NU', 283, 476, 11, COL.white, 'center');
+    seg(g, 298, 410, 298, 470, COL.white, 1.2);
+    const sy = 410 + stab / 15 * 60; poly(g, [[299, sy], [309, sy - 5], [309, sy + 5]], COL.green);
+    T(g, stab.toFixed(2), 237, 428, 15, COL.magenta, 'left', 600);
+    box(g, 235, 435, 46, 22, '#000', COL.green, 1.6); T(g, stab.toFixed(2), 277, 452, 16, COL.green, 'right', 600);
+
+    // ---- RUDDER TRIM
+    const rt = num(ctl.rudderTrim, 0);
+    T(g, rt < -0.001 ? 'L' : rt > 0.001 ? 'R' : '', 368, 428, 15, COL.white, 'left', 600);
+    box(g, 380, 411, 40, 21, '#000', COL.white, 1.3); T(g, Math.abs(rt * 10).toFixed(1), 416, 427, 16, COL.white, 'right', 600);
+    seg(g, 364, 451, 437, 451, COL.white, 1.3); seg(g, 364, 446, 364, 456, COL.white, 1.3); seg(g, 437, 446, 437, 456, COL.white, 1.3); seg(g, 400, 447, 400, 455, COL.white, 1.3);
+    const rx = 400 + clamp(rt, -1, 1) * 36; poly(g, [[rx, 451], [rx - 5, 442], [rx + 5, 442]], COL.white);
+    T(g, 'RUDDER TRIM', 400, 470, 11, COL.cyan, 'center');
+
+    // ---- cabin pressure + outflow valves
+    const cab = NS.cab, pr = hh => Math.pow(1 - 6.8756e-6 * hh, 5.2559), dp = Math.max(0, (pr(cab.alt) - pr(alt)) * 14.696);
+    [['CAB ALT', 505, String(Math.round(cab.alt / 10) * 10)], ['RATE', 523, (cab.rate >= 0 ? '+' : '') + String(Math.round(cab.rate / 10) * 10)],
+     ['ΔP', 541, dp.toFixed(1)], ['LDG ALT', 558, String(cab.ldg)]].forEach(([l, y, val]) => {
+      T(g, l, 227, y, 11, COL.white, 'left'); T(g, val, 329, y + 1, 16, COL.white, 'right', 600);
+    });
+    T(g, 'AUTO', 332, 560, 9, COL.white, 'left');
+    const frac = clamp(0.2 + dp / 12, 0, 1);
+    [['FWD', 377, COL.white], ['AFT', 428, COL.white]].forEach(([l, x, c]) => {
+      T(g, l, x, 502, 11, COL.cyan, 'center');
+      g.strokeStyle = c; g.lineWidth = 1.6; g.beginPath(); g.arc(x, 531, 19, 0, Math.PI * 2); g.stroke();
+      const a = Math.PI * (0.5 - frac); seg(g, x, 531, x + Math.cos(a) * 17, 531 + Math.sin(a) * 17, c, 2);
+    });
+    T(g, 'OP', 402, 516, 10, COL.white, 'center'); T(g, 'CL', 402, 552, 10, COL.white, 'center');
+
+    // ---- fuel panel
+    box(g, 228, 574, 229, 112, '#47494c');
+    let L = '--.-', C = '--.-', R = '--.-', tot = '--.-';
     if (fu) {
       const main = 0.28 * fu.cap, c = Math.max(0, fu.left - 2 * main), m = Math.min(main, (fu.left - c) / 2);
       L = kg1000(m); C = kg1000(c); R = kg1000(m); tot = kg1000(fu.left);
-      if (fu.target && isFinite(fu.target[0])) {
-        const d = distNm(NS.lat, NS.lon, fu.target[0], fu.target[1]), gsx = NS.gs > 100 ? NS.gs : fu.speed;
-        rem = kg1000(Math.max(0, fu.left - d / gsx * fu.cruise));
-      }
     }
     const low = fu && fu.left < fu.cap * 0.1;
-    [[L, 330], [C, 403], [R, 476]].forEach(([t2, x]) => T(g, t2, x, 428, 24, low ? COL.amber : COL.white, 'center', 600));
-    T(g, 'TOTAL FUEL', 300, 462, 15, COL.white); T(g, tot, 440, 464, 27, low ? COL.amber : COL.green, 'right', 600);
-    T(g, S.fuelUnit === 'lb' ? 'LBS X' : 'KGS X', 448, 454, 12, COL.cyan); T(g, '1000', 448, 468, 12, COL.cyan);
-    T(g, 'TO REMAIN', 300, 494, 15, COL.cyan); T(g, rem, 440, 496, 25, COL.magenta, 'right', 600);
+    g.strokeStyle = COL.white; g.lineWidth = 1.4; rr(g, 271, 586, 143, 20, 7); g.stroke();
+    g.fillStyle = '#47494c'; g.fillRect(317, 578, 68, 16); T(g, 'FUEL QTY', 351, 591, 12, COL.cyan, 'center');
+    [[L, 292], [C, 342], [R, 393]].forEach(([t2, x]) => T(g, t2, x, 601, 16, low ? COL.amber : COL.white, 'center', 600));
+    let gw = '--.-';
+    try { const mass = num(inst.definition && inst.definition.mass, 0); if (mass > 0) gw = (S.fuelUnit === 'lb' ? mass * 2.20462 / 1000 : mass / 1000).toFixed(1); } catch (x) {}
+    T(g, 'GROSS WT', 234, 620, 12, COL.cyan, 'left'); box(g, 234, 626, 56, 23, '#000', COL.white, 1.2); T(g, gw, 286, 643, 17, COL.white, 'right', 600);
+    T(g, S.fuelUnit === 'lb' ? 'LBS X' : 'KGS X', 330, 635, 11, COL.white, 'center'); T(g, '1000', 330, 648, 11, COL.white, 'center');
+    T(g, 'TOTAL FUEL', 380, 620, 12, COL.cyan, 'center'); box(g, 374, 626, 76, 23, '#000', COL.white, 1.2); T(g, tot, 446, 643, 18, low ? COL.amber : COL.white, 'right', 600);
+    T(g, 'SAT', 238, 674, 12, COL.cyan, 'left'); box(g, 260, 658, 38, 22, '#000', COL.white, 1.2); T(g, Math.round(sat) + 'c', 294, 675, 16, COL.white, 'right', 600);
+    T(g, 'FUEL', 406, 667, 11, COL.cyan, 'center'); T(g, 'TEMP', 406, 680, 11, COL.cyan, 'center');
+    const ft = Math.round(clamp(sat + 25, -37, 25));
+    box(g, 420, 662, 34, 22, '#000', COL.white, 1.2); T(g, ft + 'c', 450, 679, 16, COL.white, 'right', 600);
+
     g.restore();
   }
 
@@ -927,213 +1154,503 @@
   }
 
   /* ================================================================== *
-   * 787 PFD  -- replaces the model's own PFD picture (mode "replace")
-   * Layout follows the Boeing glass PFD: attitude fills the whole screen, speed tape left,
-   * altitude tape + vertical speed right, bank scale and pitch ladder in the middle,
-   * round heading rose at the bottom, FMA across the top.
+   * 787 PFD  -- full replacement, drawn in a 1047 x 785 reference space:
+   * AUX column left (x 0-343), attitude + tapes top right (y 0-500), nav rose bottom right.
+   * MCP PANEL link: button lamps / switches are read from its DOM, selected values from
+   * geofs.autopilot (the panel writes them there). Works without the panel too.
    * ================================================================== */
-  const PFD_VMO = 330;
-  const pfdTrend = { k: 0, t: 0, v: 0 };
-  function pfdData() {
-    const v = V(), ap = (window.geofs && geofs.autopilot) || {}, av = ap.values || {};
-    const kias = num(v.kias), now = performance.now();
-    if (now - pfdTrend.t > 200) {
-      if (pfdTrend.t) { const dt = (now - pfdTrend.t) / 1000; pfdTrend.v = pfdTrend.v * 0.85 + ((kias - pfdTrend.k) / dt) * 0.15; }
-      pfdTrend.k = kias; pfdTrend.t = now;
+  const PFD_VMO = 330, REF_W = 1047, REF_H = 785;
+  const P_W = '#f4f7fa', P_MAG = '#ff6cf0', P_GRN = '#2dff5e', P_CYN = '#33e6ff', P_AMB = '#ffc21a';
+  const P_TAPE = 'rgba(52,62,80,.62)';
+  const fin = (...a) => { for (const x of a) { const n = parseFloat(x); if (isFinite(n)) return n; } return NaN; };
+  const pad3 = h => String(((Math.round(h) % 360) + 360) % 360).padStart(3, '0');
+  const elById = id => document.getElementById(id);
+  const lit = id => { const e = elById(id); return !!(e && e.classList.contains('on')); };
+  const wpName = w => String((w && (w.ident || w.id || w.name)) || 'WPT').slice(0, 7);
+  const zulu = ms => { const t = new Date(ms); return String(t.getUTCHours()).padStart(2, '0') + String(t.getUTCMinutes()).padStart(2, '0') + '.' + Math.floor(t.getUTCSeconds() / 6) + 'z'; };
+
+  const FD = { trend: 0, k: 0, t: 0, toga: false, sign: { t: 0, p: 0, r: 0 } };
+  // GeoFS attitude sign is learned from the flight path (climb = nose up, right turn = right bank)
+  function attitude(v, ground) {
+    const rawP = num(v.atilt), rawR = num(v.aroll), vs = num(v.verticalSpeed), now = performance.now();
+    const dt = Math.min(0.5, FD.sign.t ? (now - FD.sign.t) / 1000 : 0); FD.sign.t = now;
+    if (!ground) {
+      FD.sign.p = Math.abs(vs) > 1500 && Math.abs(rawP) > 5 ? FD.sign.p + dt * Math.sign(rawP * vs) : 0;
+      FD.sign.r = Math.abs(NS.turn) > 1.2 && Math.abs(rawR) > 10 && NS.gs > 80 ? FD.sign.r + dt * Math.sign(rawR * NS.turn) : 0;
+      if (Math.abs(FD.sign.p) > 3) { const s = Math.sign(FD.sign.p); if (s !== S.pLearn) { S.pLearn = s; saveS(); } }
+      if (Math.abs(FD.sign.r) > 3) { const s = Math.sign(FD.sign.r); if (s !== S.rLearn) { S.rLearn = s; saveS(); } }
     }
-    const on = !!ap.on;
-    return { kias, mach: num(v.mach), alt: num(v.altitude), agl: num(v.haglFeet), vs: num(v.verticalSpeed),
-             pitch: num(v.atilt), roll: num(v.aroll), hdg: ((num(v.heading360, num(v.heading)) % 360) + 360) % 360,
-             gs: num(v.groundSpeedKnt), tas: num(v.ktas, kias), trend: clamp(pfdTrend.v * 10, -60, 60), on,
-             selSpd: on ? num(av.speed, NaN) : NaN, selAlt: on ? num(av.altitude, NaN) : NaN, selHdg: on ? num(av.heading, NaN) : NaN,
-             nav: /nav/i.test(String(ap.mode || ap.navMode || '')) };
+    const ps = S.pitchSign === 'auto' ? (S.pLearn || 1) : Number(S.pitchSign);
+    const rs = S.rollSign === 'auto' ? (S.rLearn || 1) : Number(S.rollSign);
+    return { pitch: rawP * ps, roll: rawR * rs };
+  }
+
+  function pfdData() {
+    const v = V(), ap = (window.geofs && geofs.autopilot) || {}, av = ap.values || {}, modes = ap.modes || {};
+    const inst = AC() || {}, ground = !!inst.groundContact, now = performance.now();
+    const kias = num(v.kias), mach = num(v.mach), alt = num(v.altitude), vs = num(v.verticalSpeed);
+    if (now - FD.t > 200) {
+      if (FD.t) FD.trend = FD.trend * 0.85 + ((kias - FD.k) / ((now - FD.t) / 1000)) * 0.15;
+      FD.k = kias; FD.t = now;
+    }
+    const mcp = !!elById('geofs-mcp-container'), on = !!ap.on;
+    let selSpd = fin(av.speed, ap.speed);
+    if (selSpd > 0 && selSpd < 2) selSpd = mach > 0.1 ? selSpd * kias / mach : selSpd * 661;   // Mach target
+    const fdSw = ['fd-L', 'fd-R'].map(elById).filter(Boolean);
+    const fdOn = S.fdShow && (!fdSw.length || fdSw.some(e => !e.classList.contains('off')));
+    const mcpLnav = lit('btn-lnav') || lit('btn-nav');
+    const spdHold = lit('btn-speed') || lit('btn-athr') || !!modes.speed || !!(window.geofs && geofs.autothrottle && geofs.autothrottle.on);
+    const bankTxt = ((elById('wrap-hdg') || {}).title || '').match(/limit:\s*(\d+)/i);
+    const att = attitude(v, ground);
+    return {
+      kias, mach, alt, vs, agl: num(v.haglFeet, 99999), ground, on, mcp, fdOn, pitch: att.pitch, roll: att.roll,
+      hdg: ((num(v.heading360, num(v.heading)) % 360) + 360) % 360, tas: num(v.ktas, kias * 1.1),
+      trend: clamp(FD.trend * 10, -60, 60), selSpd, selAlt: fin(av.altitude, ap.altitude),
+      selHdg: fin(av.heading, av.targetHeading, av.course, ap.heading, ap.targetHeading),
+      selVs: fin(av.verticalSpeed, av.climbRate, ap.verticalSpeed),
+      mcpLnav, lnav: mcpLnav || !!modes.lnav || /^nav$/i.test(String(ap.mode || '')),
+      hdgLit: lit('btn-hdgsel') || lit('btn-hdghold') || !!modes.heading,
+      vnav: lit('btn-vnav') || !!modes.vnav, flch: lit('btn-flch') || lit('btn-lvlchg'),
+      vsLit: lit('btn-vs') || !!modes.verticalSpeed, altLit: lit('btn-althld') || !!modes.altitude,
+      spdHold, thr: lit('btn-thr'), atArm: lit('atsw') || spdHold,
+      loc: lit('btn-loc') || lit('btn-vorloc') || !!modes.vorloc, app: lit('btn-app') || !!modes.approach,
+      bankLim: bankTxt ? Number(bankTxt[1]) : 25
+    };
+  }
+
+  // the waypoint LNAV is really steering to (MCP keeps its own index, so match it by bearing)
+  function activeLeg(d) {
+    const w = NS.wps || [];
+    if (d.mcpLnav && isFinite(d.selHdg)) {
+      for (let i = Math.max(0, NS.leg - 1); i < w.length && i <= NS.leg + 2; i++)
+        if (Math.abs(angDiff(brg(NS.lat, NS.lon, w[i].lat, w[i].lon), d.selHdg)) < 1.5) return i;
+    }
+    return NS.leg;
+  }
+
+  // flight director + FMA: one function so the annunciation always matches the command bars
+  function guidance(d) {
+    const G = { at: '', roll: '', pitch: '', rollArm: '', pitchArm: '', bank: null, pitchErr: null };
+    const wp = NS.wps && NS.wps[activeLeg(d)];
+    const vertSel = d.vnav || d.flch || d.vsLit || d.altLit;
+
+    if (d.ground) FD.toga = true;
+    else if ((vertSel && d.agl > 400) || d.agl > 1000 || d.vs < -300) FD.toga = false;
+
+    // ---- lateral
+    let tgt = NaN;
+    if (d.lnav && !d.mcpLnav && wp) tgt = brg(NS.lat, NS.lon, wp.lat, wp.lon);
+    else tgt = d.selHdg;
+    if (d.ground) {
+      G.roll = 'TO/GA'; G.bank = 0;
+      G.rollArm = d.lnav ? 'LNAV' : '';
+    } else {
+      G.roll = d.lnav ? 'LNAV' : (FD.toga && !d.hdgLit ? 'TO/GA' : 'HDG SEL');
+      const t = G.roll === 'TO/GA' ? d.hdg : tgt;
+      G.bank = isFinite(t) ? clamp(angDiff(t, d.hdg) * 1.2, -d.bankLim, d.bankLim) : 0;
+    }
+    if (d.app || d.loc) G.rollArm = 'LOC';
+    if (d.app) G.pitchArm = 'G/S';
+    else if (d.ground && d.vnav) G.pitchArm = 'VNAV';
+
+    // ---- vertical
+    const gamma = Math.atan2(d.vs / 60, Math.max(120, d.tas) * 1.6878) / D2R;
+    const toVs = vsCmd => clamp(Math.atan2(vsCmd / 60, Math.max(120, d.tas) * 1.6878) / D2R - gamma, -8, 8);
+    if (d.ground || FD.toga) {
+      G.pitch = 'TO/GA';
+      const v2 = Number(S.v2) || 0;
+      const cmd = d.ground ? 8 : clamp(12 + (v2 ? (d.kias - (v2 + 15)) * 0.3 : 0), 6, 16);
+      G.pitchErr = cmd - d.pitch;
+      G.at = d.atArm ? 'THR REF' : '';
+    } else {
+      const dAlt = isFinite(d.selAlt) ? d.selAlt - d.alt : NaN;
+      const near = isFinite(dAlt) && Math.abs(dAlt) < Math.max(150, Math.abs(d.vs) * 0.12);
+      const toward = !d.vsLit || d.flch || d.vnav || !isFinite(d.selVs) || dAlt * d.selVs >= 0;
+      const rate = isFinite(d.selVs) && Math.abs(d.selVs) >= 500 ? Math.abs(d.selVs) : 1800;
+      let vsCmd = 0;
+      if (near && toward) {
+        G.pitch = d.vnav ? 'VNAV ALT' : 'ALT';
+        vsCmd = clamp(dAlt * 5, -1200, 1200);
+      } else if ((d.vnav || d.flch) && isFinite(dAlt)) {
+        G.pitch = d.vnav ? 'VNAV SPD' : 'FLCH SPD';
+        if (d.on && isFinite(d.selVs)) vsCmd = d.selVs;            // agree with the autopilot
+        else {                                                     // hand flying: speed on pitch
+          const spdVs = d.vs + (d.kias - (isFinite(d.selSpd) ? d.selSpd : d.kias)) * 100;
+          vsCmd = dAlt > 0 ? clamp(spdVs, 500, 4000) : clamp(spdVs, -3500, -300);
+        }
+        G.at = d.atArm ? (dAlt > 0 ? 'THR REF' : 'IDLE') : '';
+      } else if (d.vsLit && isFinite(d.selVs)) {
+        G.pitch = 'V/S'; vsCmd = d.selVs;
+      } else if (isFinite(dAlt)) {
+        G.pitch = d.altLit ? 'ALT' : 'V/S';
+        vsCmd = clamp(dAlt * 5, -rate, rate);
+      }
+      if (d.kias < 125 && d.agl > 1000 && !d.app) vsCmd = Math.min(vsCmd, d.vs - (125 - d.kias) * 100);   // low speed protection
+      if (G.pitch) G.pitchErr = toVs(vsCmd);
+    }
+    if (!G.at) G.at = d.thr ? 'THR' : d.spdHold ? 'SPD' : '';
+    if (!d.fdOn && !d.on) { G.roll = G.pitch = G.rollArm = G.pitchArm = ''; }
+    if (!d.fdOn) { G.bank = null; G.pitchErr = null; }
+    return G;
+  }
+
+  /* ---------------- drawing ---------------- */
+  const poly = (g, pts, fill, stroke, lw) => {
+    g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]))); g.closePath();
+    if (fill) { g.fillStyle = fill; g.fill(); }
+    if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1.5; g.stroke(); }
+  };
+  const seg = (g, x1, y1, x2, y2, col, lw) => { g.strokeStyle = col; g.lineWidth = lw || 1.5; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
+  const box = (g, x, y, w, h, fill, stroke, lw) => { if (fill) { g.fillStyle = fill; g.fillRect(x, y, w, h); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw || 1.5; g.strokeRect(x, y, w, h); } };
+  const clipRect = (g, x, y, w, h) => { g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); };
+
+  const ADI = { cx: 700, cy: 243, ppd: 5.2, x: 347, w: 700, h: 500 };
+  function drawAttitude(g, d) {
+    const A = ADI;
+    clipRect(g, A.x, 0, A.w, A.h);
+    g.save(); g.translate(A.cx, A.cy); g.rotate(-d.roll * D2R); g.translate(0, d.pitch * A.ppd);
+    box(g, -1500, -1500, 3000, 1500, '#0b6fd4'); box(g, -1500, 0, 3000, 1500, '#71430c');
+    seg(g, -1500, 0, 1500, 0, P_W, 2);
+    g.restore();
+    // pitch ladder
+    clipRect(g, A.cx - 150, 138, 300, 260);
+    g.translate(A.cx, A.cy); g.rotate(-d.roll * D2R); g.translate(0, d.pitch * A.ppd);
+    for (let a = -60; a <= 60; a += 2.5) {
+      if (!a) continue;
+      const y = -a * A.ppd, major = a % 10 === 0, half = major ? 56 : a % 5 === 0 ? 27 : 12;
+      seg(g, -half, y, half, y, P_W, 1.6);
+      if (major) { T(g, Math.abs(a), -half - 6, y + 6, 17, P_W, 'right'); T(g, Math.abs(a), half + 6, y + 6, 17, P_W, 'left'); }
+    }
+    g.restore();
+    // bank scale (ticks only), sky pointer, slip bar
+    g.save(); g.translate(A.cx, A.cy);
+    [-60, -45, -30, -20, -10, 10, 20, 30, 45, 60].forEach(a => {
+      const s = Math.sin(a * D2R), c = -Math.cos(a * D2R), len = Math.abs(a) % 30 === 0 ? 24 : 13;
+      seg(g, s * 132, c * 132, s * (132 + len), c * (132 + len), P_W, 1.8);
+    });
+    poly(g, [[0, -132], [-9, -147], [9, -147]], P_W);
+    g.rotate(-d.roll * D2R);
+    poly(g, [[0, -131], [-12, -112], [12, -112]], null, d.roll > 35 || d.roll < -35 ? P_AMB : P_W, 1.8);
+    box(g, -13, -110, 26, 6, null, P_W, 1.5);
+    g.restore();
+    g.restore();
+  }
+  function drawAircraftSymbol(g) {
+    const { cx, cy } = ADI;
+    [-1, 1].forEach(s => poly(g, [[cx + s * 140, cy - 5], [cx + s * 70, cy - 5], [cx + s * 70, cy + 24], [cx + s * 81, cy + 24], [cx + s * 81, cy + 6], [cx + s * 140, cy + 6]], '#000', P_W, 1.8));
+    box(g, cx - 5, cy - 5, 10, 10, null, P_W, 2);
+  }
+  function drawFD(g, d, G) {
+    if (G.bank === null && G.pitchErr === null) return;
+    const { cx, cy, ppd } = ADI;
+    const x = cx + clamp(((G.bank === null ? d.roll : G.bank) - d.roll) * 3, -90, 90);
+    const y = cy - clamp((G.pitchErr || 0) * ppd * 1.3, -80, 80);
+    if (G.pitchErr !== null) seg(g, cx - 100, y, cx + 100, y, P_MAG, 3);
+    if (G.bank !== null) seg(g, x, cy - 100, x, cy + 100, P_MAG, 3);
+  }
+
+  const fmaSeen = [{}, {}, {}];
+  function drawFMA(g, d, G) {
+    const cols = [[545, G.at, ''], [648, G.roll, G.rollArm], [751, G.pitch, G.pitchArm]], now = performance.now();
+    cols.forEach(([x, mode, arm], i) => {
+      box(g, x, 5, 98, 36, 'rgba(40,55,80,.55)');
+      const m = fmaSeen[i];
+      if (m.mode !== mode) { m.mode = mode; m.t = now; }
+      if (mode) { T(g, mode, x + 49, 22, 18, P_GRN, 'center', 600); if (now - m.t < 10000) box(g, x + 2, 6, 94, 18, null, P_GRN, 1.5); }
+      if (arm) T(g, arm, x + 49, 37, 14, P_W, 'center');
+    });
+    seg(g, 645.5, 6, 645.5, 40, P_W, 1.5); seg(g, 748.5, 6, 748.5, 40, P_W, 1.5);
+    const status = d.on ? 'A/P' : d.fdOn ? 'FLT DIR' : '';
+    if (status) T(g, status, ADI.cx, 82, 24, P_GRN, 'center', 600);
+  }
+
+  function drawSpeedTape(g, d) {
+    const x = 472, w = 70, y0 = 60, y1 = 440, mid = ADI.cy, ppk = 3.1, xr = x + w;
+    const Y = v => mid - (v - Math.max(30, d.kias)) * ppk;
+    box(g, x, y0, w, y1 - y0, P_TAPE);
+    clipRect(g, x, y0, w + 22, y1 - y0);
+    for (let v = 30; v <= 500; v += 10) {
+      const y = Y(v); if (y < y0 - 10 || y > y1 + 10) continue;
+      seg(g, xr - 11, y, xr, y, P_W, 1.6);
+      if (v % 20 === 0) T(g, v, xr - 17, y + 7, 20, P_W, 'right');
+    }
+    for (let v = PFD_VMO, k = 0; v < PFD_VMO + 80; v += 5, k++) box(g, xr - 6, Y(v + 5), 6, 5 * ppk, k % 2 ? '#000' : '#ff3b30');
+    if (d.agl < 1500) [['V1', S.v1], ['VR', S.vr], ['V2', S.v2]].forEach(([n, s]) => {
+      if (!Number(s)) return; const y = Y(Number(s)); seg(g, xr - 6, y, xr + 5, y, P_GRN, 2); T(g, n, xr + 7, y + 5, 14, P_GRN);
+    });
+    if (Math.abs(d.trend) > 2) {
+      const ty = mid - d.trend * ppk, s = d.trend > 0 ? 1 : -1;
+      seg(g, xr - 3, mid, xr - 3, ty, P_GRN, 2); seg(g, xr - 3, ty, xr - 8, ty + s * 9, P_GRN, 2); seg(g, xr - 3, ty, xr + 2, ty + s * 9, P_GRN, 2);
+    }
+    if (isFinite(d.selSpd)) { const y = clamp(Y(d.selSpd), y0, y1); poly(g, [[xr - 4, y], [xr + 7, y - 10], [xr + 21, y - 10], [xr + 21, y + 10], [xr + 7, y + 10]], null, P_MAG, 2); }
+    g.restore();
+    box(g, 473, 28, 67, 26, '#000');
+    if (isFinite(d.selSpd)) T(g, Math.round(d.selSpd), 506, 49, 24, P_MAG, 'center', 600);
+    // readout window with rolling units digit
+    poly(g, [[470, mid - 27], [521, mid - 27], [521, mid - 9], [531, mid], [521, mid + 9], [521, mid + 27], [470, mid + 27]], '#000', P_W, 1.8);
+    const k = Math.max(30, d.kias), whole = Math.floor(k), frac = k - whole;
+    T(g, Math.floor(whole / 10), 502, mid + 11, 34, P_W, 'right', 500);
+    clipRect(g, 502, mid - 26, 19, 52);
+    for (let i = -2; i <= 2; i++) T(g, (((whole + i) % 10) + 10) % 10, 504, mid + 11 - (i - frac) * 27, 34, P_W, 'left', 500);
+    g.restore();
+    if (d.mach >= 0.3) T(g, d.mach.toFixed(3).replace(/^0/, ''), 502, 478, 28, P_W, 'center', 600);
+  }
+
+  function altText(g, val, xr, y, big, small, col) {
+    const a = Math.abs(Math.round(val)), th = Math.floor(a / 1000), sign = val < 0 ? '-' : '';
+    if (th) { T(g, String(a % 1000).padStart(3, '0'), xr, y, small, col, 'right', 600); T(g, sign + th, xr - small * 1.3, y, big, col, 'right', 600); }
+    else T(g, sign + a, xr, y, small, col, 'right', 600);
+  }
+  function drawAltTape(g, d) {
+    const x = 863, w = 67, y0 = 60, y1 = 440, mid = ADI.cy, ppf = 0.465;
+    const Y = a => mid - (a - d.alt) * ppf;
+    box(g, x, y0, w, y1 - y0, P_TAPE);
+    clipRect(g, x, y0, w, y1 - y0);
+    for (let a = Math.floor((d.alt - 500) / 100) * 100; a <= d.alt + 500; a += 100) {
+      const y = Y(a); seg(g, x, y, x + 11, y, P_W, 1.6);
+      if (a % 200 === 0) altText(g, a, x + w - 4, y + 6, 20, 16, P_W);
+    }
+    if (d.agl < 2500) {
+      const gy = Y(d.alt - d.agl);
+      if (gy < y1) {
+        clipRect(g, x, gy, w, y1 - gy);
+        for (let i = -y1; i < w + 40; i += 12) seg(g, x + i, y1, x + i + (y1 - gy), gy, P_AMB, 2);
+        g.restore(); seg(g, x, gy, x + w, gy, P_AMB, 2);
+      }
+    }
+    if (isFinite(d.selAlt)) {
+      const y = clamp(Y(d.selAlt), y0, y1);
+      poly(g, [[x + 1, y - 26], [x + 30, y - 26], [x + 30, y + 26], [x + 1, y + 26], [x + 1, y + 11], [x + 12, y], [x + 1, y - 11]], null, P_MAG, 2);
+    }
+    g.restore();
+    box(g, 864, 23, 66, 25, '#000');
+    if (isFinite(d.selAlt)) altText(g, d.selAlt, 925, 44, 24, 18, P_MAG);
+    // readout window
+    poly(g, [[882, mid], [892, mid - 9], [892, mid - 27], [958, mid - 27], [958, mid + 27], [892, mid + 27], [892, mid + 9]], '#000', P_W, 1.8);
+    const a = Math.abs(d.alt), th = Math.floor(a / 1000);
+    if (a < 10000) { clipRect(g, 896, mid - 11, 10, 22); for (let i = -30; i < 30; i += 6) seg(g, 896 + i, mid + 11, 918 + i, mid - 11, P_GRN, 2.2); g.restore(); }
+    T(g, (d.alt < 0 ? '-' : '') + th, 920, mid + 10, 30, P_W, 'right', 600);
+    T(g, Math.floor(a / 100) % 10, 931, mid + 9, 25, P_W, 'right', 600);
+    const base = Math.floor(a / 20) * 20, frac = (a - base) / 20;
+    clipRect(g, 932, mid - 26, 25, 52);
+    for (let i = -2; i <= 2; i++) T(g, String((((base + i * 20) % 100) + 100) % 100).padStart(2, '0'), 955, mid + 7 - (i - frac) * 20, 20, P_W, 'right', 600);
+    g.restore();
+    T(g, 'STD', 896, 468, 22, P_GRN, 'center', 600);
+    if (d.agl < 2500) { T(g, 'RADIO', 800, 436, 14, P_GRN, 'center', 600); T(g, Math.round(d.agl), 800, 456, 22, P_GRN, 'center', 600); }
+  }
+
+  function drawVSI(g, d) {
+    const mid = ADI.cy;
+    poly(g, [[952, 118], [978, 118], [995, 180], [995, 306], [978, 368], [952, 368], [952, 300], [965, 290], [965, 196], [952, 186]], P_TAPE);
+    const Y = vs => {
+      const m = Math.min(6000, Math.abs(vs));
+      const px = m <= 1000 ? m / 1000 * 52 : m <= 2000 ? 52 + (m - 1000) / 1000 * 45 : 97 + (m - 2000) / 4000 * 24;
+      return mid - Math.sign(vs) * px;
+    };
+    [[1000, '1'], [2000, '2'], [6000, '6']].forEach(([val, n]) => [1, -1].forEach(s => {
+      const y = Y(s * val); T(g, n, 960, y + 5, 15, P_W, 'center', 600); seg(g, 966, y, 973, y, P_W, 1.5);
+    }));
+    [500, 1500].forEach(v => [1, -1].forEach(s => seg(g, 968, Y(s * v), 973, Y(s * v), P_W, 1.2)));
+    seg(g, 966, mid, 980, mid, P_W, 2);
+    if (isFinite(d.selVs) && d.vsLit && !d.flch) seg(g, 967, Y(d.selVs), 980, Y(d.selVs), P_MAG, 3);
+    clipRect(g, 965, 118, 40, 250); seg(g, 1015, mid, 968, Y(d.vs), P_W, 2.5); g.restore();
+    if (Math.abs(d.vs) >= 400) T(g, Math.round(Math.abs(d.vs) / 50) * 50, 975, d.vs > 0 ? 106 : 396, 18, P_W, 'center', 600);
+  }
+
+  // localizer / glideslope scales, shown only with LOC or APP selected on the MCP
+  function drawILS(g, d) {
+    if (!d.app && !d.loc) return;
+    const v = V(), loc = fin(v.NAV1CourseDeviation), gs = fin(v.NAV1GlideSlopeDeviation);
+    const dot = (x, y) => { g.strokeStyle = P_W; g.lineWidth = 1.8; g.beginPath(); g.arc(x, y, 4.5, 0, 7); g.stroke(); };
+    const dia = (x, y) => poly(g, [[x, y - 8], [x + 12, y], [x, y + 8], [x - 12, y]], null, P_MAG, 2.2);
+    box(g, 597, 446, 200, 24, P_TAPE); [-80, -40, 40, 80].forEach(o => dot(697 + o, 458)); seg(g, 697, 448, 697, 468, P_W, 2);
+    if (isFinite(loc)) dia(697 + clamp(loc / 2.5, -1.1, 1.1) * 80, 458);
+    if (!d.app) return;
+    box(g, 826, ADI.cy - 95, 26, 190, P_TAPE); [-72, -36, 36, 72].forEach(o => dot(839, ADI.cy + o)); seg(g, 829, ADI.cy, 849, ADI.cy, P_W, 2);
+    if (isFinite(gs)) dia(839, ADI.cy - clamp(gs / 0.7, -1.1, 1.1) * 72);
+  }
+  
+  /* ---------------- nav rose (compass labels every 30 deg, PFD only) ---------------- */
+  function pfdWind() {
+    const v = V(), w = (window.geofs && geofs.weather) || {}, ww = window.weather || {};
+    return { dir: fin(v.windDirection, v.windDir, w.windDirection, w.windDir, ww.currentWindDirection),
+             spd: fin(v.windSpeed, v.windKts, w.windSpeed, w.windVelocity, ww.currentWindSpeed) };
+  }
+  function drawNavRose(g, d) {
+    const x0 = 347, y0 = 501, cx = 697, cy = 712, r = 184;
+    const w = NS.wps || [], leg = activeLeg(d), next = w[leg];
+    let range = S.pfdRange;
+    if (!range) range = next ? (RANGES.find(k => k >= Math.max(10, distNm(NS.lat, NS.lon, next.lat, next.lon) * 1.15)) || 640) : 10;
+    box(g, x0, y0, 700, REF_H - y0, '#080a14');
+    clipRect(g, x0, y0, 700, REF_H - y0);
+    const at = (rel, rad) => [cx + Math.sin(rel * D2R) * rad, cy - Math.cos(rel * D2R) * rad];
+    const PR = (la, lo) => {
+      const n = (la - NS.lat) * 60, e = (lo - NS.lon) * 60 * Math.cos(NS.lat * D2R), h = d.hdg * D2R, k = r / range;
+      return [cx + (e * Math.cos(h) - n * Math.sin(h)) * k, cy - (e * Math.sin(h) + n * Math.cos(h)) * k];
+    };
+    // map layer
+    g.save(); g.beginPath(); g.arc(cx, cy, r - 2, 0, Math.PI * 2); g.clip();
+    if (S.showArpt) NS.aps.slice(0, 8).forEach(a => {
+      const p = PR(a.lat, a.lon); g.strokeStyle = P_CYN; g.lineWidth = 1.8; g.beginPath(); g.arc(p[0], p[1], 8, 0, 7); g.stroke();
+      T(g, a.id, p[0] + 11, p[1] + 5, 15, P_CYN);
+    });
+    if (S.pfdRoute && w.length) {
+      g.strokeStyle = P_MAG; g.lineWidth = 2; g.beginPath(); g.moveTo(cx, cy);
+      for (let i = leg; i < w.length; i++) { const p = PR(w[i].lat, w[i].lon); g.lineTo(p[0], p[1]); }
+      g.stroke();
+      if (leg > 0) { const a = PR(w[leg - 1].lat, w[leg - 1].lon), b = PR(w[leg].lat, w[leg].lon); g.setLineDash([3, 6]); seg(g, a[0], a[1], b[0], b[1], P_W, 1.2); g.setLineDash([]); }
+    }
+    if (S.pfdWpt) for (let i = Math.max(0, leg - 1); i < w.length && i < leg + 25; i++) {
+      const p = PR(w[i].lat, w[i].lon), col = i === leg ? P_MAG : P_W, s = 9;
+      poly(g, [[p[0], p[1] - s], [p[0] + 2.5, p[1] - 2.5], [p[0] + s, p[1]], [p[0] + 2.5, p[1] + 2.5], [p[0], p[1] + s], [p[0] - 2.5, p[1] + 2.5], [p[0] - s, p[1]], [p[0] - 2.5, p[1] - 2.5]], null, col, 1.5);
+      T(g, wpName(w[i]), p[0] + 11, p[1] + 15, 15, col);
+    }
+    g.restore();
+    // disconnected ticks, labels on the 30 degree compass points
+    for (let a = 0; a < 360; a += 5) {
+      const rel = angDiff(a, d.hdg); if (Math.abs(rel) > 90) continue;
+      const p = at(rel, r), q = at(rel, r - (a % 10 === 0 ? 15 : 8)); seg(g, p[0], p[1], q[0], q[1], P_W, 1.8);
+      if (a % 30 === 0) { const t = at(rel, r - 30); g.save(); g.translate(t[0], t[1]); g.rotate(rel * D2R); T(g, a / 10, 0, 6, 18, P_W, 'center'); g.restore(); }
+    }
+    seg(g, cx, cy - 4, cx, cy - r, P_W, 1.6); seg(g, cx - 7, cy - r / 2, cx + 7, cy - r / 2, P_W, 1.6);
+    T(g, range / 2, cx - 11, cy - r / 2 + 6, 18, P_W, 'right');
+    if (isFinite(d.selHdg)) {
+      const rel = angDiff(d.selHdg, d.hdg);
+      g.save(); g.translate(cx, cy); g.rotate(rel * D2R);
+      g.setLineDash([11, 13]); seg(g, 0, -10, 0, -r, P_MAG, 1.6); g.setLineDash([]);
+      poly(g, [[-13, -r - 1], [-13, -r - 13], [-7, -r - 13], [0, -r - 2], [7, -r - 13], [13, -r - 13], [13, -r - 1]], null, P_MAG, 2);
+      g.restore();
+    }
+    const tr = angDiff(NS.trk, d.hdg);
+    if (NS.gs > 30 && Math.abs(tr) < 90) { const p = at(tr, r - 46), q = at(tr, r - 62); seg(g, p[0], p[1], q[0], q[1], P_GRN, 3); }
+    poly(g, [[cx, cy - r - 2], [cx - 9, cy - r - 18], [cx + 9, cy - r - 18]], null, P_W, 1.8);
+    poly(g, [[cx, cy - 10], [cx - 16, cy + 30], [cx + 16, cy + 30]], null, P_W, 2);
+    // readouts
+    T(g, 'GS', 355, 525, 15, P_W); T(g, Math.round(NS.gs), 387, 525, 21, P_W, 'left', 600);
+    T(g, 'TAS', 440, 525, 15, P_W); T(g, Math.round(d.tas), 478, 525, 21, P_W, 'left', 600);
+    const wind = pfdWind();
+    if (isFinite(wind.dir) && isFinite(wind.spd)) {
+      T(g, pad3(wind.dir) + '°/' + Math.round(wind.spd), 355, 549, 18, P_W);
+      g.save(); g.translate(368, 573); g.rotate((wind.dir + 180 - d.hdg) * D2R);
+      seg(g, 0, 14, 0, -14, P_W, 1.8); poly(g, [[0, -16], [-5, -7], [5, -7]], P_W); g.restore();
+    } else T(g, '---°/--', 355, 549, 18, P_W);
+    if (next) {
+      const dist = distNm(NS.lat, NS.lon, next.lat, next.lon), gs = NS.gs > 30 ? NS.gs : 0;
+      T(g, wpName(next), 1038, 524, 21, P_MAG, 'right', 600);
+      T(g, gs ? zulu(Date.now() + dist / gs * 3600e3) : '----.-z', 1038, 544, 19, P_W, 'right');
+      T(g, dist.toFixed(1) + 'NM', 1038, 563, 19, P_W, 'right');
+      let total = dist; for (let i = leg + 1; i < w.length; i++) total += distNm(w[i - 1].lat, w[i - 1].lon, w[i].lat, w[i].lon);
+      if (w.length - 1 > leg) {
+        T(g, 'DEST ' + wpName(w[w.length - 1]), 1038, 736, 16, P_CYN, 'right', 600);
+        T(g, (gs ? zulu(Date.now() + total / gs * 3600e3) : '----.-z') + '  ' + Math.round(total) + 'NM', 1038, 755, 16, P_W, 'right');
+      }
+    } else T(g, 'NO FLIGHT PLAN', 1038, 524, 16, P_W, 'right');
+    T(g, 'SEL HDG', 640, 777, 15, P_MAG, 'right'); T(g, isFinite(d.selHdg) ? pad3(d.selHdg) : '---', 646, 777, 19, P_MAG, 'left', 600);
+    T(g, 'MAG', 730, 777, 17, P_GRN, 'left', 600);
+    g.restore();
+  }
+
+  /* ---------------- AUX column ---------------- */
+  const engineClock = { startedAt: 0 }, chrono = { startedAt: 0, held: 0, airborne: false };
+  function elapsedEngineTime() {
+    if (!V().enginesOn) { engineClock.startedAt = 0; return 0; }
+    if (!engineClock.startedAt) engineClock.startedAt = Date.now();
+    return Math.floor((Date.now() - engineClock.startedAt) / 1000);
+  }
+  // chronometer: starts at liftoff, holds the flight time after landing
+  function chronoTime() {
+    const air = !(AC() || {}).groundContact;
+    if (air && !chrono.airborne) chrono.startedAt = Date.now();
+    if (!air && chrono.airborne) chrono.held = Math.floor((Date.now() - chrono.startedAt) / 1000);
+    chrono.airborne = air;
+    return air ? Math.floor((Date.now() - chrono.startedAt) / 1000) : chrono.held;
+  }
+  const two = x => String(x).padStart(2, '0');
+  function drawAux(g) {
+    const GREY = '#55585b', EDGE = '#8d949c';
+    box(g, 0, 0, 343, 146, GREY); seg(g, 0, 147.5, 343, 147.5, EDGE, 3);
+    [['FLT', S.flightNo || '------', true], ['MIC', 'FLT'], ['XPDR', S.squawk || '----'], ['SELCAL', S.selcal || '--\u2013--'],
+     ['TAIL', S.registration || '------', true]].forEach(([k, val, dot], i) => {
+      const y = 25 + i * 26.5;
+      T(g, k, 8, y, 15, P_CYN);
+      if (dot) { g.fillStyle = P_CYN; g.beginPath(); g.arc(45, y - 5, 2.5, 0, 7); g.fill(); }
+      T(g, String(val).slice(0, 13), 75, y, i ? 20 : 25, P_W, 'left', 600);
+    });
+    const c = chronoTime(), cx = 276, cy = 56, r = 53;
+    g.strokeStyle = P_W; g.lineWidth = 1.6; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = i * Math.PI / 6, inner = r - (i % 3 ? 7 : 11);
+      seg(g, cx + Math.sin(a) * inner, cy - Math.cos(a) * inner, cx + Math.sin(a) * r, cy - Math.cos(a) * r, P_W, 2);
+    }
+    const hand = (c % 60) * Math.PI / 30;
+    seg(g, cx, cy, cx + Math.sin(hand) * 44, cy - Math.cos(hand) * 44, P_W, 4);
+    g.fillStyle = GREY; g.strokeStyle = P_W; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 4, 0, 7); g.fill(); g.stroke();
+    T(g, two(Math.floor(c / 3600)) + ':' + two(Math.floor(c % 3600 / 60)) + ':' + two(c % 60), cx, 132, 20, P_W, 'center', 600);
+
+    box(g, 0, 149, 343, 42, GREY); seg(g, 0, 192.5, 343, 192.5, EDGE, 3);
+    const n = new Date(), sec = elapsedEngineTime();
+    const date = two(n.getUTCDate()) + ' ' + ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'][n.getUTCMonth()] + ' ' + String(n.getUTCFullYear()).slice(-2);
+    [['UTC TIME', two(n.getUTCHours()) + ':' + two(n.getUTCMinutes()) + ':' + two(n.getUTCSeconds()) + 'z', 53],
+     ['DATE', date, 170], ['ELAPSED TIME', two(Math.floor(sec / 3600)) + ':' + two(Math.floor(sec % 3600 / 60)), 276]].forEach(([k, val, x]) => {
+      T(g, k, x, 164, 14, P_CYN, 'center'); T(g, val, x, 185, 19, P_W, 'center', 600);
+    });
+    // extra strip, only once departure or ETA has been entered
+    if (S.departure || S.etaZulu) {
+      box(g, 0, 194, 343, 42, GREY); seg(g, 0, 237.5, 343, 237.5, EDGE, 3);
+      [['DEPARTURE', S.departure || '----', 85], ['ETA', S.etaZulu || '--:--z', 255]].forEach(([k, val, x]) => {
+        T(g, k, x, 209, 14, P_CYN, 'center'); T(g, val, x, 230, 19, P_W, 'center', 600);
+      });
+    }
   }
 
   function drawPFD(g, LW, LH) {
-    const d = pfdData(), u = LH / 1000, cx = LW * 0.475, cy = LH * 0.37, ppd = LH * 0.0108;
-    const WHITE = '#f4f7fa', MAG = '#ff4fe0', GRN = '#2dff5e', CYN = '#33e6ff', AMB = '#ffb000';
-    const fr = state.flip.adiRoll, fp = state.flip.adiPitch;
-    g.fillStyle = '#000'; g.fillRect(0, 0, LW, LH);
-
-    // ---- attitude background (whole screen)
-    g.save();
-    g.translate(cx, cy); g.rotate(-d.roll * D2R * fr); g.translate(0, d.pitch * ppd * fp);
-    const B = 5000;
-    let gr = g.createLinearGradient(0, -900 * u, 0, 0); gr.addColorStop(0, '#0a4fb0'); gr.addColorStop(1, '#2f95f5');
-    g.fillStyle = gr; g.fillRect(-B, -B, 2 * B, B);
-    gr = g.createLinearGradient(0, 0, 0, 900 * u); gr.addColorStop(0, '#74501a'); gr.addColorStop(1, '#3b2509');
-    g.fillStyle = gr; g.fillRect(-B, 0, 2 * B, B);
-    g.strokeStyle = WHITE; g.lineWidth = 3 * u; g.beginPath(); g.moveTo(-B, 0); g.lineTo(B, 0); g.stroke();
+    try { updateNS(); } catch (e) {}
+    const d = pfdData(), G = guidance(d);
+    g.fillStyle = '#05060a'; g.fillRect(0, 0, LW, LH);
+    g.save(); g.scale(LW / REF_W, LH / REF_H);
+    drawAttitude(g, d);
+    drawSpeedTape(g, d);
+    drawAltTape(g, d);
+    drawVSI(g, d);
+    drawILS(g, d);
+    drawFD(g, d, G);
+    drawAircraftSymbol(g);
+    drawFMA(g, d, G);
+    drawNavRose(g, d);
+    drawAux(g);
+    seg(g, 345, 0, 345, REF_H, '#8d949c', 3); seg(g, 345, 500.5, REF_W, 500.5, '#8d949c', 2);
     g.restore();
-
-    // ---- pitch ladder (clipped to the middle window)
-    g.save();
-    g.beginPath(); g.rect(cx - LW * 0.17, LH * 0.09, LW * 0.34, LH * 0.50); g.clip();
-    g.translate(cx, cy); g.rotate(-d.roll * D2R * fr); g.translate(0, d.pitch * ppd * fp);
-    g.strokeStyle = WHITE; g.lineWidth = 3 * u;
-    for (let a = -30; a <= 30; a += 2.5) {
-      if (!a) continue;
-      const y = -a * ppd, big = a % 10 === 0, m5 = a % 5 === 0, hl = (big ? 0.075 : m5 ? 0.04 : 0.02) * LH;
-      g.beginPath(); g.moveTo(-hl, y); g.lineTo(hl, y); g.stroke();
-      if (big) { T(g, String(Math.abs(a)), -hl - 8 * u, y + 9 * u, 26 * u, WHITE, 'right'); T(g, String(Math.abs(a)), hl + 8 * u, y + 9 * u, 26 * u, WHITE, 'left'); }
-    }
-    g.restore();
-
-    // ---- bank scale
-    const R = LH * 0.29;
-    g.save(); g.translate(cx, cy);
-    g.strokeStyle = WHITE; g.lineWidth = 3 * u;
-    g.beginPath(); g.arc(0, 0, R, -Math.PI / 2 - 60 * D2R, -Math.PI / 2 + 60 * D2R); g.stroke();
-    [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60].forEach(a => {
-      const ab = Math.abs(a), len = (ab === 0 || ab === 30 || ab === 60) ? 22 * u : (ab === 45 ? 16 * u : 12 * u), t = a * D2R;
-      g.beginPath(); g.moveTo(Math.sin(t) * R, -Math.cos(t) * R); g.lineTo(Math.sin(t) * (R + len), -Math.cos(t) * (R + len)); g.stroke();
-    });
-    g.save(); g.rotate(-d.roll * D2R * fr);
-    g.fillStyle = WHITE; g.beginPath(); g.moveTo(0, -R + 3 * u); g.lineTo(-12 * u, -R + 27 * u); g.lineTo(12 * u, -R + 27 * u); g.closePath(); g.fill();
-    g.restore(); g.restore();
-
-    // ---- aircraft reference symbol
-    g.fillStyle = '#ffe600'; g.strokeStyle = '#000'; g.lineWidth = 2 * u;
-    [cx - LW * 0.16, cx + LW * 0.075].forEach(x => { g.beginPath(); g.rect(x, cy - 5 * u, LW * 0.085, 10 * u); g.fill(); g.stroke(); });
-    g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx - 110 * u, cy + 48 * u); g.lineTo(cx, cy + 34 * u); g.lineTo(cx + 110 * u, cy + 48 * u); g.closePath(); g.fill(); g.stroke();
-
-    // ---- common tape geometry
-    const tY0 = LH * 0.15, tY1 = LH * 0.60, tH = tY1 - tY0, mid = (tY0 + tY1) / 2;
-    const panelBg = 'rgba(6,10,16,.62)';
-
-    // ---- SPEED TAPE
-    const sL = LW * 0.095, sR = LW * 0.275, win = 80, ppk = tH / win;
-    g.fillStyle = panelBg; g.fillRect(sL, tY0, sR - sL, tH);
-    g.save(); g.beginPath(); g.rect(sL, tY0, sR - sL, tH); g.clip();
-    for (let v = Math.floor((d.kias - win / 2) / 10) * 10; v <= d.kias + win / 2 + 10; v += 10) {
-      if (v < 30) continue;
-      const y = mid - (v - d.kias) * ppk;
-      g.strokeStyle = WHITE; g.lineWidth = 2.5 * u; g.beginPath(); g.moveTo(sR, y); g.lineTo(sR - 20 * u, y); g.stroke();
-      if (v % 20 === 0) T(g, String(v), sR - 30 * u, y + 12 * u, 34 * u, WHITE, 'right', 600);
-    }
-    const yVmo = mid - (PFD_VMO - d.kias) * ppk;           // red max-speed bar
-    if (yVmo > tY0) { g.fillStyle = '#ff2a2a'; g.fillRect(sR - 12 * u, tY0, 12 * u, Math.min(yVmo, tY1) - tY0); }
-    if (!isNaN(d.selSpd)) {                                // selected speed bug
-      const y = clamp(mid - (d.selSpd - d.kias) * ppk, tY0 + 6 * u, tY1 - 6 * u);
-      g.strokeStyle = MAG; g.lineWidth = 3 * u; g.beginPath(); g.moveTo(sR - 2 * u, y); g.lineTo(sR - 20 * u, y - 11 * u); g.lineTo(sR - 20 * u, y + 11 * u); g.closePath(); g.stroke();
-    }
-    if (Math.abs(d.trend) > 1.5) {                         // speed trend vector (10 s)
-      const ty = mid - d.trend * ppk; g.strokeStyle = GRN; g.lineWidth = 3 * u;
-      g.beginPath(); g.moveTo(sR - 6 * u, mid); g.lineTo(sR - 6 * u, ty); g.stroke();
-      const dir = d.trend > 0 ? 1 : -1; g.beginPath(); g.moveTo(sR - 6 * u, ty); g.lineTo(sR - 14 * u, ty + dir * 12 * u); g.moveTo(sR - 6 * u, ty); g.lineTo(sR + 2 * u, ty + dir * 12 * u); g.stroke();
-    }
-    g.restore();
-    g.strokeStyle = WHITE; g.lineWidth = 2.5 * u; g.strokeRect(sL, tY0, sR - sL, tH);
-    const bh = LH * 0.07;
-    g.fillStyle = '#000'; g.fillRect(sL, mid - bh / 2, sR - sL - 22 * u, bh); g.strokeRect(sL, mid - bh / 2, sR - sL - 22 * u, bh);
-    g.fillStyle = WHITE; g.beginPath(); g.moveTo(sR - 22 * u, mid - 11 * u); g.lineTo(sR, mid); g.lineTo(sR - 22 * u, mid + 11 * u); g.closePath(); g.fill();
-    T(g, String(Math.round(d.kias)).padStart(3, '0'), sR - 32 * u, mid + 22 * u, 58 * u, WHITE, 'right', 700);
-    g.fillStyle = '#000'; g.fillRect(sL, tY0 - LH * 0.06, sR - sL, LH * 0.054); g.strokeRect(sL, tY0 - LH * 0.06, sR - sL, LH * 0.054);
-    T(g, isNaN(d.selSpd) ? '---' : String(Math.round(d.selSpd)), sR - 10 * u, tY0 - LH * 0.06 + LH * 0.042, LH * 0.042, isNaN(d.selSpd) ? '#6a727a' : MAG, 'right', 700);
-    g.fillStyle = '#000'; g.fillRect(sL, tY1 + LH * 0.012, sR - sL + LW * 0.04, LH * 0.075); g.strokeRect(sL, tY1 + LH * 0.012, sR - sL + LW * 0.04, LH * 0.075);
-    T(g, 'GS ' + Math.round(d.gs) + 'KT', sL + 8 * u, tY1 + LH * 0.012 + LH * 0.031, LH * 0.028, WHITE);
-    T(g, 'TAS ' + Math.round(d.tas) + 'KT', sL + 8 * u, tY1 + LH * 0.012 + LH * 0.065, LH * 0.028, WHITE);
-    if (d.mach >= 0.4) T(g, 'M ' + d.mach.toFixed(3).replace(/^0/, ''), sR, tY1 + LH * 0.135, LH * 0.036, WHITE, 'right', 600);
-
-    // ---- ALTITUDE TAPE
-    const aL = LW * 0.665, aR = LW * 0.845, awin = 500, appf = tH / awin;
-    g.fillStyle = panelBg; g.fillRect(aL, tY0, aR - aL, tH);
-    g.save(); g.beginPath(); g.rect(aL, tY0, aR - aL, tH); g.clip();
-    for (let t = Math.floor((d.alt - awin / 2) / 20) * 20; t <= d.alt + awin / 2 + 20; t += 20) {
-      const y = mid - (t - d.alt) * appf;
-      g.strokeStyle = WHITE;
-      if (t % 100 === 0) {
-        g.lineWidth = 2.5 * u; g.beginPath(); g.moveTo(aL, y); g.lineTo(aL + 20 * u, y); g.stroke();
-        T(g, String(t), aL + 28 * u, y + 11 * u, 32 * u, WHITE, 'left', 600);
-      } else { g.lineWidth = 2 * u; g.beginPath(); g.moveTo(aL, y); g.lineTo(aL + 9 * u, y); g.stroke(); }
-    }
-    if (!isNaN(d.selAlt)) {
-      const y = clamp(mid - (d.selAlt - d.alt) * appf, tY0 + 6 * u, tY1 - 6 * u);
-      g.strokeStyle = MAG; g.lineWidth = 3 * u; g.beginPath(); g.moveTo(aL + 2 * u, y); g.lineTo(aL + 20 * u, y - 11 * u); g.lineTo(aL + 20 * u, y + 11 * u); g.closePath(); g.stroke();
-    }
-    g.restore();
-    g.strokeStyle = WHITE; g.lineWidth = 2.5 * u; g.strokeRect(aL, tY0, aR - aL, tH);
-    const bx = aL - LW * 0.012, bw = (aR - aL) * 0.9, abh = LH * 0.078, ab0 = mid - abh / 2;
-    g.fillStyle = '#000'; g.fillRect(bx, ab0, bw, abh); g.strokeRect(bx, ab0, bw, abh);
-    const aa = Math.abs(d.alt);
-    T(g, (d.alt < 0 ? '-' : '') + String(Math.floor(aa / 100)).padStart(3, '0'), bx + 10 * u, mid + 24 * u, 62 * u, WHITE, 'left', 700);
-    const v100 = aa % 100, base = Math.floor(v100 / 20) * 20, frac = (v100 % 20) / 20, lh = LH * 0.05;
-    g.save(); g.beginPath(); g.rect(bx + bw * 0.58, ab0 + 2 * u, bw * 0.42 - 3 * u, abh - 4 * u); g.clip();
-    for (let k = -1; k <= 2; k++) {
-      const val = (((base + k * 20) % 100) + 100) % 100;
-      T(g, String(val).padStart(2, '0'), bx + bw - 8 * u, mid + 17 * u + (k - frac) * lh, 46 * u, WHITE, 'right', 700);
-    }
-    g.restore();
-    g.fillStyle = WHITE; g.beginPath(); g.moveTo(bx, mid - 11 * u); g.lineTo(bx - 20 * u, mid); g.lineTo(bx, mid + 11 * u); g.closePath(); g.fill();
-    g.fillStyle = '#000'; g.fillRect(aL, tY0 - LH * 0.06, aR - aL, LH * 0.054); g.strokeRect(aL, tY0 - LH * 0.06, aR - aL, LH * 0.054);
-    T(g, isNaN(d.selAlt) ? '-----' : String(Math.round(d.selAlt)), aR - 10 * u, tY0 - LH * 0.06 + LH * 0.042, LH * 0.042, isNaN(d.selAlt) ? '#6a727a' : MAG, 'right', 700);
-    if (d.agl < 2500) T(g, 'RA ' + Math.round(d.agl), aL, tY1 + LH * 0.05, LH * 0.04, d.agl < 200 ? AMB : GRN, 'left', 600);
-    T(g, 'STD', aR, tY1 + LH * 0.05, LH * 0.036, CYN, 'right', 600);
-
-    // ---- VERTICAL SPEED
-    const vL = aR, vR = LW * 0.945, half = tH / 2 - 10 * u;
-    g.fillStyle = panelBg; g.fillRect(vL, tY0 + tH * 0.08, vR - vL, tH * 0.84);
-    g.strokeStyle = WHITE; g.lineWidth = 2.5 * u; g.strokeRect(vL, tY0 + tH * 0.08, vR - vL, tH * 0.84);
-    const vpos = vs => {
-      const s = Math.sign(vs), m = Math.abs(vs);
-      const f = m <= 1000 ? m / 1000 * 0.5 : m <= 2000 ? 0.5 + (m - 1000) / 1000 * 0.35 : 0.85 + Math.min(1, (m - 2000) / 4000) * 0.15;
-      return mid - s * f * half * 0.84;
-    };
-    [[-2000, '2'], [-1000, '1'], [0, ''], [1000, '1'], [2000, '2']].forEach(([val, lab]) => {
-      const y = vpos(val); g.strokeStyle = WHITE; g.lineWidth = 2.5 * u; g.beginPath(); g.moveTo(vL, y); g.lineTo(vL + 14 * u, y); g.stroke();
-      if (lab) T(g, lab, vL + 24 * u, y + 11 * u, 30 * u, WHITE, 'left', 600);
-    });
-    const vy = vpos(d.vs);
-    g.strokeStyle = Math.abs(d.vs) > 3000 ? AMB : WHITE; g.lineWidth = 4 * u; g.beginPath(); g.moveTo(vR, mid); g.lineTo(vL + 6 * u, vy); g.stroke();
-    if (Math.abs(d.vs) >= 400) T(g, String(Math.round(Math.abs(d.vs) / 50) * 50), vR - 4 * u, clamp(vy + (d.vs > 0 ? -12 * u : 34 * u), tY0 + 30 * u, tY1 - 6 * u), 28 * u, Math.abs(d.vs) > 3000 ? AMB : WHITE, 'right', 600);
-
-    // ---- HEADING ROSE
-    const rr_ = Math.min(LH * 0.175, LW * 0.19), rcy = LH * 0.765;
-    g.save(); g.translate(cx, rcy);
-    g.fillStyle = 'rgba(0,0,0,.58)'; g.beginPath(); g.arc(0, 0, rr_, 0, 7); g.fill();
-    g.strokeStyle = WHITE; g.lineWidth = 2.5 * u; g.beginPath(); g.arc(0, 0, rr_, 0, 7); g.stroke();
-    g.lineWidth = 2 * u; g.beginPath(); g.arc(0, 0, rr_ * 0.6, 0, 7); g.stroke();
-    g.save(); g.rotate(-d.hdg * D2R);
-    for (let a = 0; a < 360; a += 5) {
-      g.save(); g.rotate(a * D2R);
-      g.lineWidth = 2.2 * u; g.beginPath(); g.moveTo(0, -rr_); g.lineTo(0, -rr_ + (a % 10 === 0 ? 20 * u : 11 * u)); g.stroke();
-      if (a % 30 === 0) T(g, a % 90 === 0 ? 'NESW'[a / 90] : String(a / 10), 0, -rr_ + 26 * u + LH * 0.028, LH * 0.032, WHITE, 'center', 600);
-      g.restore();
-    }
-    const sh = isNaN(d.selHdg) ? d.hdg : d.selHdg;
-    g.save(); g.rotate(sh * D2R);
-    g.strokeStyle = MAG; g.fillStyle = MAG; g.lineWidth = 3.5 * u; g.beginPath(); g.moveTo(0, -rr_); g.lineTo(0, rr_); g.stroke();
-    g.beginPath(); g.moveTo(-12 * u, -rr_ - 15 * u); g.lineTo(12 * u, -rr_ - 15 * u); g.lineTo(0, -rr_ + 2 * u); g.closePath(); g.fill();
-    g.restore(); g.restore();
-    g.strokeStyle = WHITE; g.lineWidth = 4 * u; g.beginPath();
-    g.moveTo(0, -22 * u); g.lineTo(0, 24 * u); g.moveTo(-21 * u, 2 * u); g.lineTo(21 * u, 2 * u); g.moveTo(-9 * u, 21 * u); g.lineTo(9 * u, 21 * u); g.stroke();
-    g.fillStyle = WHITE; g.beginPath(); g.moveTo(-10 * u, -rr_ - 26 * u); g.lineTo(10 * u, -rr_ - 26 * u); g.lineTo(0, -rr_ - 8 * u); g.closePath(); g.fill();
-    g.fillStyle = '#000'; g.strokeStyle = WHITE; g.lineWidth = 2.5 * u;
-    g.fillRect(-LW * 0.055, -rr_ - LH * 0.092, LW * 0.11, LH * 0.05); g.strokeRect(-LW * 0.055, -rr_ - LH * 0.092, LW * 0.11, LH * 0.05);
-    T(g, String(Math.round(d.hdg) % 360).padStart(3, '0') + '°', 0, -rr_ - LH * 0.092 + LH * 0.038, LH * 0.04, WHITE, 'center', 700);
-    g.restore();
-
-    // ---- FMA (autoflight mode annunciation)
-    const fw = LW * 0.17, fx0 = cx - fw * 1.5, fy0 = LH * 0.004, fh = LH * 0.048;
-    g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(fx0, fy0, fw * 3, fh);
-    g.strokeStyle = WHITE; g.lineWidth = 2 * u; g.strokeRect(fx0, fy0, fw * 3, fh);
-    g.beginPath(); g.moveTo(fx0 + fw, fy0); g.lineTo(fx0 + fw, fy0 + fh); g.moveTo(fx0 + 2 * fw, fy0); g.lineTo(fx0 + 2 * fw, fy0 + fh); g.stroke();
-    const pitchMode = d.on ? ((!isNaN(d.selAlt) && Math.abs(d.selAlt - d.alt) < 150) || Math.abs(d.vs) <= 150 ? 'ALT' : 'V/S') : '';
-    [d.on ? (!isNaN(d.selSpd) ? 'SPD' : 'THR REF') : '', d.on ? (d.nav ? 'LNAV' : 'HDG SEL') : '', pitchMode].forEach((m, i) => {
-      if (m) T(g, m, fx0 + fw * (i + 0.5), fy0 + fh * 0.72, LH * 0.032, GRN, 'center', 700);
-    });
   }
-
-  const pfdWarned = { v: 0 };
   function paintPFD(renderer) {
     const api = renderer && renderer.canvasAPI;
     if (!api || !api.canvas || !api.context) return false;
     const ctx = api.context, W = api.canvas.width, H = api.canvas.height;
-    const LW = Math.round(1000 * S.pfdAspect), LH = 1000;
+    const LH = 1000, LW = Math.round(960 * S.pfdW / S.pfdH * S.pfdAspect);
     const img = offscreen('pfd', W, H, LW, LH, g => drawPFD(g, LW, LH));
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(img, 0, 0); ctx.restore();
     return true;
+  }
+
+  // widens the model's own PFD quad so the picture fills the black glass
+  function applyPfdFit(ac) {
+    const on = S.pfdMode === 'replace';
+    for (const [, part] of pfdParts(ac)) {
+      const o = part.object3d;
+      if (!o || !part.position) continue;
+      if (!part.__g787base) part.__g787base = { pos: part.position.slice(), scale: (part.scale || [1, 1, 1]).slice() };
+      const b = part.__g787base;
+      const sc = on ? [b.scale[0] * S.pfdW, b.scale[1], b.scale[2] * S.pfdH] : b.scale.slice();
+      const pos = on ? [b.pos[0] + S.pfdDX, b.pos[1], b.pos[2] + S.pfdDZ] : b.pos.slice();
+      const key = sc.join() + '|' + pos.join();
+      if (part.__g787key === key) continue;
+      try {
+        part.position = pos; o.setInitialPosition(pos);
+        part.scale = sc; part.originalScale = sc.slice(); o.setInitialScale(sc); o.setScale(sc);
+        if (typeof ac.placePart === 'function') ac.placePart(part);
+        part.__g787key = key;
+      } catch (e) { if (!S.ferr) { S.ferr = 1; console.warn('[G787] PFD fit failed', e); } }
+    }
   }
 
   const rendererNameOf = part => {
@@ -1226,14 +1743,15 @@
     if (!pf.length) return null;
     pf.sort((a, b) => a[1].position[0] - b[1].position[0]);
     const Lp = pf[0][1], Rp = pf[pf.length - 1][1];
-    const pL = Lp.position;
+    const basePos = p => (p.__g787base ? p.__g787base.pos : p.position);
+    const pL = basePos(Lp);
     const sameParent = pf.length > 1 && Rp.parent === Lp.parent;
-    const pR = sameParent ? Rp.position : [pL[0] + 0.9, pL[1], pL[2]];
+    const pR = sameParent ? basePos(Rp) : [pL[0] + 0.9, pL[1], pL[2]];
     const pos = [0, 1, 2].map(i => pL[i] + s.def.t * (pR[i] - pL[i]));
     const D = Math.hypot(pR[0] - pL[0], pR[1] - pL[1], pR[2] - pL[2]);
     pos[2] += s.def.dz * D;
     const rot = (Lp.rotation || [0, 0, 0]).map(r => r / D2R);
-    const sc = Lp.scale || [1, 1, 1];
+    const sc = (Lp.__g787base ? Lp.__g787base.scale : Lp.scale) || [1, 1, 1];
     return { parent: Lp.parent || 'root', position: pos.map(r4), rotation: rot.map(r4), scale: [r4(sc[0] * s.def.kx), r4(sc[1]), r4(sc[2] * s.def.kz)] };
   }
   function effScale(s, c) { const m = state.sizeMul[s.id] || 1; return [c.scale[0] * m, c.scale[1], c.scale[2] * m]; }
@@ -1282,6 +1800,7 @@
     if (ac !== lastAc) { lastAc = ac; }
     if (!aircraftIs787()) return;
     hookPfdRenderers(ac);
+    applyPfdFit(ac);
     if (inCockpit()) slots.forEach(s => { try { ensureScreen(ac, s); } catch (e) {} });
   }
 
@@ -1516,7 +2035,7 @@
     const ar = CFG.altRect;
     pq('#g7alt').textContent = 'altimeter area  x ' + ar.x + '  y ' + ar.y + '  w ' + ar.w + '  h ' + ar.h;
     pq('#g7arpt').checked = S.showArpt; pq('#g7sta').checked = S.showSta; pq('#g7wpt').checked = S.showWpt;
-    pq('#g7mode').value = S.ndMode;
+    pq('#g7mode').value = S.ndMode; pq('#g7page').value = S.ndPage;
   }
 
   const sld = (id, label, min, max, step, title) => '<label class="g7r">' + label + '<input type="range" id="' + id + '" min="' + min + '" max="' + max + '" step="' + step + '"' + (title ? ' title="' + title + '"' : '') + '></label>';
@@ -1556,11 +2075,24 @@
         '<div class="g7r">Shows <select id="g7cont"><option value="combined">ND + EICAS</option><option value="nd">ND only</option><option value="eicas">EICAS only</option></select></div>' +
         '<div class="g7r">ND up <select id="g7mode"><option value="hdg">HDG</option><option value="trk">TRK</option></select> ' +
         '<span><button id="g7rm">RNG−</button><button id="g7rp">RNG+</button><button id="g7ra">AUTO</button></span></div>' +
+        '<div class="g7r">ND page <select id="g7page"><option value="map">MAP</option><option value="plan">PLAN</option></select> Trans alt <input type="text" id="g7ta" maxlength="5" style="width:50px"></div>' +
         '<div>' + chk('g7arpt', 'ARPT') + chk('g7sta', 'STA') + chk('g7wpt', 'WPT') + '</div>' +
         '<div class="g7r">Fuel units <button id="g7fu"></button></div>' +
         '<div class="g7n">Pilot displays (PFD)</div>' +
         '<div class="g7r">PFD <select id="g7pfd"><option value="replace">787 PFD (replace)</option><option value="altimeter">Original + new altimeter</option><option value="off">Original only</option></select></div>' +
-        sld('g7pasp', 'PFD aspect', 0.7, 2.0, 0.01, 'width/height of the PFD glass; adjust until circles look round') +
+        sld('g7pw', 'PFD width', 1, 1.8, 0.01, 'widen until the picture fills the black area') +
+        sld('g7ph', 'PFD height', 0.8, 1.4, 0.01) +
+        sld('g7px', 'PFD left / right', -0.15, 0.15, 0.002) +
+        sld('g7pz', 'PFD down / up', -0.15, 0.15, 0.002) +
+        sld('g7pasp', 'PFD shape trim', 0.7, 1.4, 0.01, 'adjust until circles look round') +
+        '<div class="g7r">Nav map range <select id="g7prng"><option value="0">auto</option>' + RANGES.map(r => '<option value="' + r + '">' + r + ' NM</option>').join('') + '</select></div>' +
+        '<div>' + chk('g7pfdroute', 'Flight path') + chk('g7pfdwpt', 'Waypoints') + chk('g7fd', 'Flight director') + '</div>' +
+        '<div class="g7r">Pitch sense <select id="g7psg"><option value="auto">auto</option><option value="1">normal</option><option value="-1">inverted</option></select></div>' +
+        '<div class="g7r">Bank sense <select id="g7rsg"><option value="auto">auto</option><option value="1">normal</option><option value="-1">inverted</option></select></div>' +
+        '<div class="g7n">Flight information (grey panel)</div>' +
+        [['g7flno', 'Flight no.', 10], ['g7squawk', 'Squawk', 4], ['g7selcal', 'SELCAL', 6], ['g7reg', 'Registration', 13], ['g7dep', 'Departure', 12], ['g7eta', 'ETA Zulu', 8]]
+          .map(([id, l, n]) => '<div class="g7r">' + l + ' <input type="text" id="' + id + '" maxlength="' + n + '" style="width:130px"></div>').join('') +
+        '<div class="g7r">V-speeds <span>V1 <input type="text" id="g7v1" maxlength="3" style="width:35px"> VR <input type="text" id="g7vr" maxlength="3" style="width:35px"> V2 <input type="text" id="g7v2" maxlength="3" style="width:35px"></span></div>' +
       '</details>' +
 
       '<details><summary>Look</summary>' +
@@ -1625,11 +2157,26 @@
     pq('#g7glow').checked = S.glow; pq('#g7gi').value = S.glowI; pq('#g7halo').checked = S.halo; pq('#g7dim').value = S.dim; pq('#g7dimn').checked = S.dimNight;
     pq('#g7gc').value = S.glowColor; pq('#g7th').value = S.thick; pq('#g7cut').value = S.cut; pq('#g7leg').checked = S.legends; pq('#g7se').value = S.sens;
     pq('#g7zr').value = S.zr; pq('#g7zd').value = S.zd; pq('#g7force').checked = S.force; pq('#g7fu').textContent = S.fuelUnit.toUpperCase(); pq('#g7font').value = customFont; pq('#g7pfd').value = S.pfdMode; pq('#g7pasp').value = S.pfdAspect;
+    const bind = (id, key, ev, conv) => {
+      const el = pq(id), isChk = el.type === 'checkbox';
+      el[isChk ? 'checked' : 'value'] = S[key];
+      el.addEventListener(ev, () => { S[key] = isChk ? el.checked : conv(el.value); if (!isChk && el.type === 'text') el.value = S[key]; saveS(); });
+    };
+    [['#g7pw', 'pfdW'], ['#g7ph', 'pfdH'], ['#g7px', 'pfdDX'], ['#g7pz', 'pfdDZ']].forEach(([id, k]) => bind(id, k, 'input', parseFloat));
+    bind('#g7prng', 'pfdRange', 'change', Number);
+    bind('#g7ta', 'transAlt', 'change', v => { const n = parseInt(v, 10); return isFinite(n) && n > 0 ? n : 18000; });
+    bind('#g7pfdroute', 'pfdRoute', 'change'); bind('#g7pfdwpt', 'pfdWpt', 'change'); bind('#g7fd', 'fdShow', 'change');
+    bind('#g7psg', 'pitchSign', 'change', String); bind('#g7rsg', 'rollSign', 'change', String);
+    const digits = v => v.replace(/\D/g, ''), upper = v => v.trim().toUpperCase();
+    [['#g7flno', 'flightNo', upper], ['#g7squawk', 'squawk', digits], ['#g7selcal', 'selcal', upper], ['#g7reg', 'registration', upper],
+     ['#g7dep', 'departure', upper], ['#g7eta', 'etaZulu', upper], ['#g7v1', 'v1', digits], ['#g7vr', 'vr', digits], ['#g7v2', 'v2', digits]]
+      .forEach(([id, k, f]) => bind(id, k, 'change', f));
 
     // handlers
     const on = (id, ev, fn) => { pq(id).addEventListener(ev, fn); };
     on('#g7en', 'change', e => { state.enabled[curSlot.id] = e.target.checked; save(); tick(); });
     on('#g7cont', 'change', e => { state.content[curSlot.id] = e.target.value; save(); });
+    on('#g7page', 'change', e => { S.ndPage = e.target.value; saveS(); });
     on('#g7mode', 'change', e => { S.ndMode = e.target.value; saveS(); });
     on('#g7rm', 'click', () => stepRange(-1)); on('#g7rp', 'click', () => stepRange(1));
     on('#g7ra', 'click', () => { S.auto = !S.auto; NS.nearAt = 0; saveS(); });
@@ -1681,6 +2228,7 @@
     if (e.shiftKey && e.key.toLowerCase() === 'l') { S.glow = !S.glow; saveS(); applyGlow(); }
     else if (e.shiftKey && e.key.toLowerCase() === 'x') addZone();
     else if (e.shiftKey && e.key.toLowerCase() === 'z') undoZone();
+    else if (e.altKey && e.code === 'KeyM') { S.ndPage = S.ndPage === 'map' ? 'plan' : 'map'; saveS(); syncPanel(); e.preventDefault(); }
     else if (e.altKey && (e.key === '[' || e.key === ']')) { stepRange(e.key === ']' ? 1 : -1); e.preventDefault(); }
   });
 
@@ -1709,7 +2257,7 @@
       if (!started) {
         started = true; loadFont(); pickFont(); buildPanel(); tick(); setInterval(tick, CFG.watchMs);
         setInterval(() => { try { loadFont(); if (!REALFONT) pickFont(); applyGlow(); hookZones(); updateHalo(); status(); } catch (e) {} }, 500);
-        log('v4.1.0 loaded');
+        log('v5.3.0 loaded');
       }
       clearInterval(boot);
     }

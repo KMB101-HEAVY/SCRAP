@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GeoFS 787 Glass Cockpit + FMC (shared cockpit dim)
 // @namespace    geofs-787-combined
-// @version      1.2.0
-// @description  Combined 787 glass cockpit and FMC/CDU/MFK. MFK control-panel backgrounds are transparent except white highlights; CDU screen remains unchanged. FMC overlays track the aircraft model transform.
+// @version      1.3.0
+// @description  Combined 787 glass cockpit and FMC/CDU/MFK. MFK control-panel backgrounds are transparent except white highlights; CDU screen remains unchanged. FMC overlays track the aircraft model transform using a full matrix inverse and retain their last valid position through transient projection failures.
 // @match        https://www.geo-fs.com/*
 // @match        https://geo-fs.com/*
 // @match        https://*.geo-fs.com/*
@@ -716,7 +716,7 @@
     const sc = scene(), mm = modelMatrix();
     s.a = s.eye = null;
     if (!sc || !mm || typeof Cesium === 'undefined') return false;
-    const C = Cesium.Cartesian3, inv = Cesium.Matrix4.inverseTransformation(mm, new Cesium.Matrix4());
+    const C = Cesium.Cartesian3, inv = Cesium.Matrix4.inverse(mm, new Cesium.Matrix4());
     const off = sc.canvas.getBoundingClientRect(), pts = px(s).map(p => new Cesium.Cartesian2(p[0] - off.left, p[1] - off.top));
     const depth = [];
     const world = pts.map(p => {
@@ -755,8 +755,12 @@
         if (!win || !isFinite(win.x) || !isFinite(win.y)) break;
         out.push([(off.left + win.x * sx) / window.innerWidth, (off.top + win.y * sy) / window.innerHeight]);
       }
-      s.behind = out.length !== 4;
-      if (!s.behind) s.cur = out;
+      // Do not unlock/hide a locked panel because one frame briefly fails projection.
+      // Keep its last valid aircraft-relative position until all four corners project again.
+      if (out.length === 4) {
+        s.behind = false;
+        s.cur = out;
+      }
       place(s);
     });
   }

@@ -1,4 +1,3 @@
-
 // ==UserScript==
 // @name         GeoFS 787 Glass Cockpit (ND + EICAS screens, altimeter, customization panel)
 // @namespace    geofs-787-native-screens

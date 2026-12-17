@@ -577,7 +577,7 @@
     g.restore();
   }
 
-    const MFK_BG = '#8b9394';   // flat cockpit panel colour, change here if you want to tweak it
+    const MFK_BG = '#505657';   // flat cockpit panel colour, change here if you want to tweak it
 
   function drawMFK(g, side, hits, aligning) {
     const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning;

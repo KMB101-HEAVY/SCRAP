@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GeoFS 787 Glass Cockpit + FMC (shared cockpit dim)
 // @namespace    geofs-787-combined
-// @version      1.1.0
-// @description  Combined 787 glass cockpit and FMC/CDU/MFK. MFK control-panel backgrounds are transparent except white highlights; CDU screen remains unchanged.
+// @version      1.2.0
+// @description  Combined 787 glass cockpit and FMC/CDU/MFK. MFK control-panel backgrounds are transparent except white highlights; CDU screen remains unchanged. FMC overlays track the aircraft model transform.
 // @match        https://www.geo-fs.com/*
 // @match        https://geo-fs.com/*
 // @match        https://*.geo-fs.com/*
@@ -736,21 +736,26 @@
     s.eye = [eye.x, eye.y, eye.z];
     return true;
   }
-  // per frame: project the anchored points using rotation only, so airspeed cannot shake them loose
+  // Project the saved cockpit-space corners through the same aircraft model transform
+  // used by the glass-cockpit model-part displays. This includes the full model transform
+  // (translation, rotation and scale) and lets Cesium perform the camera projection.
   function track() {
-    const sc = scene(), mm = modelMatrix();
-    if (aligning || !sc || !mm) return;
-    const cam = sc.camera, off = sc.canvas.getBoundingClientRect(), C = window.Cesium && Cesium.Cartesian3;
+    const sc = scene(), mm = modelMatrix(), C = window.Cesium && Cesium.Cartesian3;
+    if (aligning || !sc || !mm || !C || !Cesium.SceneTransforms) return;
+    const canvas = sc.canvas, off = canvas.getBoundingClientRect();
+    const sx = off.width / Math.max(1, canvas.clientWidth || off.width);
+    const sy = off.height / Math.max(1, canvas.clientHeight || off.height);
     surfaces.forEach(s => {
-      if (!s.a || !s.eye || !C) return;
+      if (!s.a || s.a.length !== 4) return;
       const out = [];
       for (const a of s.a) {
-        const r = Cesium.Matrix4.multiplyByPointAsVector(mm, new C(a[0] - s.eye[0], a[1] - s.eye[1], a[2] - s.eye[2]), new C());
-        const q = Cesium.Matrix4.multiplyByVector(cam.frustum.projectionMatrix, new Cesium.Cartesian4(C.dot(r, cam.rightWC), C.dot(r, cam.upWC), -C.dot(r, cam.directionWC), 1), new Cesium.Cartesian4());
-        if (!(q.w > 0)) break;
-        out.push([(off.left + (q.x / q.w + 1) / 2 * off.width) / window.innerWidth, (off.top + (1 - q.y / q.w) / 2 * off.height) / window.innerHeight]);
+        const local = new C(a[0], a[1], a[2]);
+        const world = Cesium.Matrix4.multiplyByPoint(mm, local, new C());
+        const win = Cesium.SceneTransforms.worldToWindowCoordinates(sc, world, new Cesium.Cartesian2());
+        if (!win || !isFinite(win.x) || !isFinite(win.y)) break;
+        out.push([(off.left + win.x * sx) / window.innerWidth, (off.top + win.y * sy) / window.innerHeight]);
       }
-      s.behind = out.length < 4;
+      s.behind = out.length !== 4;
       if (!s.behind) s.cur = out;
       place(s);
     });

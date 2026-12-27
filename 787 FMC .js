@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GeoFS 787 Lower MFD CDUs + MFKs
 // @namespace    geofs-787-lower-cdu
-// @version      1.0.0
+// @version      1.3.0
 // @description  Two 787 CDUs on the lower centre display, each driven by its own multifunction keypad, locked to the cockpit in 3D.
 // @match        https://www.geo-fs.com/*
 // @match        https://geo-fs.com/*
@@ -46,6 +46,137 @@
     return f(p.lat, 'N', 'S', 2) + ' ' + f(p.lon, 'E', 'W', 3);
   };
 
+  /* ================= 787 checklists (normal + requested non-normal) ================= */
+  const NORMAL_CHECKLISTS = [
+    {
+      id: 'PREFLIGHT', title: 'PREFLIGHT',
+      items: [
+        ['FLIGHT INSTR', 'HDG / ALT'],
+        ['PARKING BRAKE', 'SET'],
+        ['FUEL CONTROLS', 'CUTOFF']
+      ]
+    },
+    {
+      id: 'BEFORE_START', title: 'BEFORE START',
+      items: [
+        ['FLIGHT DECK DR', 'LOCKED'],
+        ['PASSENGER SIGNS', 'SET'],
+        ['MCP / V-SPEEDS', 'SET'],
+        ['CDU PREFLIGHT', 'COMPL'],
+        ['TRIM UNITS', 'SET'],
+        ['BRIEFING', 'COMPL'],
+        ['BEACON', 'ON']
+      ]
+    },
+    {
+      id: 'BEFORE_TAXI', title: 'BEFORE TAXI',
+      items: [
+        ['ANTI-ICE', 'AS REQ'],
+        ['RECALL', 'CHECKED'],
+        ['AUTOBRAKE', 'RTO'],
+        ['FLIGHT CONTROLS', 'CHECKED'],
+        ['GROUND EQUIP', 'CLEAR']
+      ]
+    },
+    {
+      id: 'BEFORE_TAKEOFF', title: 'BEFORE TAKEOFF',
+      items: [
+        ['FLAPS', 'SET'],
+        ['SPEEDBRAKES', 'DOWN'],
+        ['TAKEOFF THRUST', 'SET']
+      ]
+    },
+    {
+      id: 'AFTER_TAKEOFF', title: 'AFTER TAKEOFF',
+      items: [
+        ['LANDING GEAR', 'UP'],
+        ['FLAPS', 'UP']
+      ]
+    },
+    {
+      id: 'CLIMB_CRUISE', title: 'CLIMB / CRUISE',
+      items: [
+        ['ALTIMETERS', 'STD / SET'],
+        ['ANTI-ICE', 'AS REQ'],
+        ['FUEL / EICAS', 'MONITORED']
+      ]
+    },
+    {
+      id: 'DESCENT_APPR', title: 'DESCENT / APPR',
+      items: [
+        ['AT / AP', 'AS REQ'],
+        ['FUEL / AUTOBRAKE', 'SET'],
+        ['APPR BRIEFING', 'COMPL'],
+        ['LANDING DATA', 'VREF SET']
+      ]
+    },
+    {
+      id: 'LANDING', title: 'LANDING',
+      items: [
+        ['SPEEDBRAKE', 'ARMED'],
+        ['LANDING GEAR', 'DOWN'],
+        ['FLAPS', 'LANDING']
+      ]
+    },
+    {
+      id: 'SHUTDOWN', title: 'SHUTDOWN',
+      items: [
+        ['HYDRAULICS', 'SET'],
+        ['FUEL PUMPS', 'OFF'],
+        ['FLAPS', 'UP'],
+        ['PARKING BRAKE', 'SET'],
+        ['FUEL CONTROLS', 'CUTOFF'],
+        ['WEATHER RADAR', 'OFF']
+      ]
+    },
+    {
+      id: 'SECURE', title: 'SECURE',
+      items: [
+        ['IRS', 'OFF'],
+        ['EMER LIGHTS', 'OFF'],
+        ['PACKS', 'OFF'],
+        ['BATTERY / EXT PWR', 'AS REQ']
+      ]
+    }
+  ];
+
+  // Requested non-normal checklists only: APU/Engine, Anti-Ice, Landing Gear, Fuel
+  const NON_NORMAL_CHECKLISTS = [
+    {
+      id: 'NN_APU_ENG', title: 'APU / ENGINE',
+      items: [
+        ['APU / ENG EICAS', 'REVIEW'],
+        ['THRUST LEVERS', 'IDLE'],
+        ['ENG FUEL / START', 'AS REQ'],
+        ['APU / ELEC LOADS', 'MANAGE']
+      ]
+    },
+    {
+      id: 'NN_ANTI_ICE', title: 'ANTI-ICE',
+      items: [
+        ['WING / ENG A-I', 'SELECT'],
+        ['ICE DETECT / TAT', 'MONITOR'],
+        ['WINDOW HEAT', 'CHECK']
+      ]
+    },
+    {
+      id: 'NN_GEAR', title: 'LANDING GEAR',
+      items: [
+        ['GEAR LEVER', 'CYCLE / DN'],
+        ['EICAS GEAR IND', 'VERIFY'],
+        ['BRAKE / HYD SYS', 'CHECK']
+      ]
+    },
+    {
+      id: 'NN_FUEL', title: 'FUEL',
+      items: [
+        ['FUEL QTY / IMBAL', 'CHECK'],
+        ['CROSSFEED / PUMPS', 'SET'],
+        ['DIVERT / FUEL', 'EVALUATE']
+      ]
+    }
+  ];
+
   /* ================= saved configuration + flight data ================= */
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
@@ -55,14 +186,36 @@
     sid: '', trans: '', star: '', appr: '', arrTrans: '', arrRwy: '',
     fuel: 0, zfw: 0, resv: 0, ci: '', crz: 0, cg: 0, step: 'ICAO',
     sel: null, oat: null, to: 0, clb: 0, flaps: 0, accel: 1500, thr: 1500, toCg: 0, v1: 0, vr: 0, v2: 0,
-    apprFlap: 0, apprSpd: 0, apprWt: 0, spdRestr: '250/10000', trAlt: 18000, fix: '', fixRad: '', userFix: {}
+    apprFlap: 0, apprSpd: 0, apprWt: 0, spdRestr: '250/10000', trAlt: 18000, fix: '', fixRad: '', userFix: {},
+    chkDone: {}
   });
   const F = Object.assign(fresh(), saved.fms);
+  if (!F.chkDone || typeof F.chkDone !== 'object') F.chkDone = {};
   let backup = null, execPending = false, flexArmed = false, thrustTouched = false;
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ cfg, fms: F })); } catch (e) {} };
 
   // two CDUs: shared flight data, separate page / scratchpad / message
-  const cdu = [0, 1].map(() => ({ page: 'IDENT', sub: 0, scratch: '', msg: '', show: 'CDU', def: null }));
+  const cdu = [0, 1].map(() => ({ page: 'IDENT', sub: 0, scratch: '', msg: '', show: 'CDU', def: null, chkMode: 'NORM', chkIdx: 0 }));
+
+  /* ================= checklist helpers ================= */
+  const chkKey = (mode, listIdx, itemIdx) => mode + ':' + NORMAL_CHECKLISTS.concat(NON_NORMAL_CHECKLISTS).map(x => x.id)[listIdx] + ':' + itemIdx;
+  function getChkList(c) {
+    const pool = c.chkMode === 'NONNORM' ? NON_NORMAL_CHECKLISTS : NORMAL_CHECKLISTS;
+    c.chkIdx = ((c.chkIdx % pool.length) + pool.length) % pool.length;
+    return { pool, list: pool[c.chkIdx] };
+  }
+  function toggleChkItem(c, slotIdx) {
+    const { list } = getChkList(c);
+    const itemIdx = c.sub * 5 + slotIdx;
+    if (itemIdx < 0 || itemIdx >= list.items.length) return;
+    const k = c.chkMode + ':' + list.id + ':' + itemIdx;
+    F.chkDone[k] = !F.chkDone[k];
+  }
+  function resetChkList(c) {
+    const { list } = getChkList(c);
+    list.items.forEach((_, i) => { delete F.chkDone[c.chkMode + ':' + list.id + ':' + i]; });
+    c.sub = 0;
+  }
 
   /* ================= data look-ups ================= */
   function lookup(s) {
@@ -168,7 +321,6 @@
     if (p) r.forEach((w, i) => { const d = dist(p, w); if (d < bd) { bd = d; best = i; } });
     return Math.min(r.length - 1, bd < 1.5 ? best + 1 : best);
   };
-  // every route change goes through here so it can be erased until EXEC
   function modify(fn) {
     if (!backup) backup = JSON.stringify(F);
     fn();
@@ -203,7 +355,6 @@
   const go = (c, page, sub) => () => { c.page = page; c.sub = sub || 0; };
   const nav = (c, label, page) => T('', label, { fn: go(c, page) });
   const invalid = c => { c.msg = 'INVALID ENTRY'; };
-  // editable field: empty scratchpad copies down, DELETE clears, otherwise parse + store
   function field(c, lab, val, o) {
     return T(lab, val, Object.assign({}, o, {
       fn: () => {
@@ -224,21 +375,56 @@
   const perfSet = k => v => { F[k] = v; execPending = true; };
   const perfMissing = () => !F.zfw || !fuelKg() || !F.resv || !F.ci || !F.crz;
 
-  /* ================= pages =================
-   * each returns { title, pages?, L:[6], R:[6], dash? }  */
+  /* ================= pages ================= */
   const PAGES = {
     IDENT: c => ({
       title: 'IDENT',
       L: [T('MODEL', (acName().match(/787-?(8|9|10)/) || ['787-9'])[0]), T('NAV DATA', '----------'), T('DRAG/FF', '+0.0/+0.0'),
         T('OP PROGRAM', '-------------'), T('OPC', ''), nav(c, '<INDEX', 'INDEX')],
-      R: [T('ENGINES', 'GEnx-1B'), T('ACTIVE', 'GEOFS DB'), T('', 'BUILT-IN'), null, null, nav(c, 'POS INIT>', 'POS')],
+      R: [T('ENGINES', 'GEnx-1B'), T('ACTIVE', 'GEOFS DB'), T('', 'BUILT-IN'), T('CHECKLIST', 'CHKL>', { fn: go(c, 'CHKL') }), null, nav(c, 'POS INIT>', 'POS')],
       dash: true
     }),
     INDEX: c => ({
       title: 'INIT/REF INDEX',
       L: [nav(c, '<IDENT', 'IDENT'), nav(c, '<POS', 'POS'), nav(c, '<PERF', 'PERF'), nav(c, '<TAKEOFF', 'TAKEOFF'), nav(c, '<APPROACH', 'APPR'), nav(c, '<THRUST LIM', 'THRUST')],
-      R: []
+      R: [nav(c, 'CHECKLIST>', 'CHKL'), null, null, null, null, null]
     }),
+    CHKL: c => {
+      const { pool, list } = getChkList(c);
+      const pageCount = Math.max(1, Math.ceil(list.items.length / 5));
+      c.sub = Math.min(c.sub, pageCount - 1);
+      const base = c.sub * 5;
+      const L = [], R = [];
+      for (let i = 0; i < 5; i++) {
+        const idx = base + i, item = list.items[idx];
+        if (!item) continue;
+        const done = !!F.chkDone[c.chkMode + ':' + list.id + ':' + idx];
+        L[i] = T(done ? 'CHK DONE' : 'ITEM', item[0], {
+          col: done ? '#35ff6a' : '#fff',
+          fn: () => toggleChkItem(c, i)
+        });
+        R[i] = T(done ? 'COMPLETE' : 'ACTION', (done ? '[OK] ' : '[ ] ') + item[1], {
+          col: done ? '#35ff6a' : '#ffd84a',
+          fn: () => toggleChkItem(c, i)
+        });
+      }
+      L[5] = T(c.chkMode === 'NORM' ? 'SELECTED' : 'MODE', '<NORMAL', {
+        col: c.chkMode === 'NORM' ? '#35ff6a' : '#fff',
+        fn: () => { c.chkMode = 'NORM'; c.chkIdx = 0; c.sub = 0; }
+      });
+      R[5] = T(c.chkMode === 'NONNORM' ? 'SELECTED' : 'MODE', 'NON-NORM>', {
+        col: c.chkMode === 'NONNORM' ? '#ffd84a' : '#fff',
+        fn: () => { c.chkMode = 'NONNORM'; c.chkIdx = 0; c.sub = 0; }
+      });
+      const doneCount = list.items.reduce((acc, _, idx) => acc + (F.chkDone[c.chkMode + ':' + list.id + ':' + idx] ? 1 : 0), 0);
+      return {
+        title: (c.chkMode === 'NORM' ? 'NORM ' : 'NON-NORM ') + list.title + ' (' + doneCount + '/' + list.items.length + ')',
+        pages: pageCount,
+        L, R,
+        mid: ['', '', '', '', (c.chkIdx + 1) + '/' + pool.length + ' LIST'],
+        dash: true
+      };
+    },
     POS: c => {
       const p = me(), ref = lookup(F.refApt), gps = p ? p.lat.toFixed(4) + '/' + p.lon.toFixed(4) : '';
       return {
@@ -480,8 +666,30 @@
   }
   function press(side, k) {
     const c = cdu[side];
-    if (['SYS', 'INFO', 'CHKL', 'COMM', 'ND', 'CDU'].indexOf(k) >= 0) { c.show = k; return; }
+    if (['SYS', 'INFO', 'ND', 'CDU'].indexOf(k) >= 0) { c.show = k; return; }
+    if (k === 'CHKL') { c.show = 'CDU'; c.page = 'CHKL'; c.sub = 0; return; }
+    if (k === 'COMM') { c.show = 'CDU'; c.page = 'CHKL'; c.chkMode = c.chkMode === 'NONNORM' ? 'NORM' : 'NONNORM'; c.chkIdx = 0; c.sub = 0; return; }
     if (c.show !== 'CDU') return;
+    if (c.page === 'CHKL') {
+      if (k === 'EXEC') { resetChkList(c); return; }
+      if (k === 'PREV' || k === 'NEXT') {
+        const { pool } = getChkList(c);
+        c.chkIdx = (c.chkIdx + (k === 'NEXT' ? 1 : pool.length - 1)) % pool.length;
+        c.sub = 0;
+        return;
+      }
+      if (k === 'ENTER') {
+        const { list } = getChkList(c);
+        const start = c.sub * 5;
+        const nextIdx = list.items.findIndex((_, idx) => idx >= start && !F.chkDone[c.chkMode + ':' + list.id + ':' + idx]);
+        if (nextIdx >= 0) {
+          c.sub = Math.floor(nextIdx / 5);
+          F.chkDone[c.chkMode + ':' + list.id + ':' + nextIdx] = true;
+        }
+        return;
+      }
+      if (k === 'CLR') { c.msg = ''; c.scratch = ''; return; }
+    }
     if (k === 'EXEC') return exec();
     if (k === 'PREV' || k === 'NEXT') {
       const n = (c.def && c.def.pages) || 1;
@@ -490,7 +698,7 @@
     }
     if (k === 'CLR') { if (c.msg) c.msg = ''; else c.scratch = c.scratch === 'DELETE' ? '' : c.scratch.slice(0, -1); return; }
     c.msg = '';
-    if (k === 'ENTER') {      // put the scratchpad into the first empty boxed field
+    if (k === 'ENTER') {
       const d = c.def, f = d && d.L.concat(d.R).find(x => x && x.box && x.fn);
       if (f && c.scratch) f.fn();
       return;
@@ -519,10 +727,11 @@
     hits.push({ x, y, w, h, id: s + id, fn });
   }
 
+  // Middle main FMC overlay — untouched[cite: 1]
   const LSY = [71, 111, 152, 192, 233, 274];
   function drawCDU(g, side, ox, hits) {
     const c = cdu[side], id = 'cdu' + side;
-    if (c.show === 'ND') { c.def = null; return; }      // reveal whatever is on the glass underneath
+    if (c.show === 'ND') { c.def = null; return; }
     g.save(); g.translate(ox, 0);
     box(g, 0, 0, 420, 548, '#777c8d');
     const d = new Date();
@@ -557,11 +766,12 @@
     }
     if (def.dash) { g.setLineDash([7, 4]); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(50, 252); g.lineTo(366, 252); g.stroke(); g.setLineDash([]); }
     hits.push(...hitsL);
+    const footLine = c.page === 'CHKL' ? 'LSK:TOGGLE  ENTER:NEXT ITEM  EXEC:RESET' : (c.msg || c.scratch);
     box(g, 57, 292, 295, 26, '#1b252d', '#d7d9d8', 1.5);
-    text(g, c.msg || c.scratch, 64, 311, 17, '#fff');
+    text(g, footLine, 64, 311, c.page === 'CHKL' ? 12 : 17, c.page === 'CHKL' ? '#9be7ff' : '#fff');
 
     const rows = [[['INIT', 'REF', 'INITREF'], ['RTE'], ['DEP', 'ARR', 'DEPARR'], ['ALTN'], ['VNAV']],
-      [['FIX'], ['LEGS'], ['HOLD'], ['FMC', 'COMM', 'FMCCOMM'], ['PROG']],
+      [['FIX'], ['LEGS'], ['CHKL'], ['FMC', 'COMM', 'FMCCOMM'], ['PROG']],
       [['NAV', 'RAD', 'NAVRAD'], ['OFST'], ['RTA']]];
     const hb = [];
     rows.forEach((r, ri) => r.forEach((k, ci) => {
@@ -577,34 +787,50 @@
     g.restore();
   }
 
+  // Fine-tune key coordinates here if the 3D cockpit model's key positions differ slightly
+  const MFK_LAYOUT = {
+    headerY: 14,
+    modeStartX: 51, modeStartY: 39, modeStepX: 54, modeStepY: 37, modeW: 46, modeH: 24,
+    enterX: 34, enterY: 187, enterW: 40, enterH: 70,
+    numStartX: 88, numStartY: 136, numStepX: 36, numStepY: 34, numSize: 32,
+    alphaStartX: 34, alphaStartY: 292, alphaStepX: 34.3, alphaStepY: 33.6, alphaW: 29, alphaH: 23,
+    prevX: 32, nextX: 87, pageY: 523, pageW: 48, pageH: 28,
+    execX: 157, execY: 523, execW: 70, execH: 40, execBarX: 143, execBarY: 489
+  };
+
   function drawMFK(g, side, hits, aligning) {
-    const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning;
-    if (visible) box(g, 0, 0, 215, 548, '#2b2e31', '#5a5e63', 2);
+    const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning, L = MFK_LAYOUT;
+    // Main overlay background stays transparent; every individual key has its own solid black box + crisp border
     const key = (k, cx, cy, w, h, lines, o) => {
       o = o || {};
       const x = cx - w / 2, y = cy - h / 2, down = flash[id + k] > Date.now();
       hits.push({ x, y, w, h, id: id + k, fn: () => press(side, k) });
       if (!visible) { if (down) box(g, x, y, w, h, 'rgba(255,255,255,.35)'); return; }
-      g.fillStyle = down ? '#d9dde2' : '#111214'; g.strokeStyle = '#54585d'; g.lineWidth = 1.5; g.beginPath();
-      if (o.round) g.arc(cx, cy, w / 2, 0, 7); else g.rect(x, y, w, h);
-      g.fill(); g.stroke();
-      const ink = down ? '#000' : '#fff';
+      g.fillStyle = down ? '#d9dde2' : '#000000';
+      g.beginPath();
+      if (o.round) g.arc(cx, cy, w / 2, 0, Math.PI * 2); else g.rect(x, y, w, h);
+      g.fill();
+      g.strokeStyle = down ? '#000000' : '#ffffff';
+      g.lineWidth = 2;
+      if (o.round) { g.beginPath(); g.arc(cx, cy, w / 2, 0, Math.PI * 2); g.stroke(); }
+      else g.strokeRect(x, y, w, h);
+      const ink = down ? '#000000' : '#ffffff';
       lines.forEach((l, i) => text(g, l, cx, cy + 5 + (i - (lines.length - 1) / 2) * (o.gap || 12), o.size || 13, ink, 'center'));
-      if (o.ring) { g.strokeStyle = ink; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, 9, 0, 7); g.stroke(); }
+      if (o.ring) { g.strokeStyle = ink; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, 9, 0, Math.PI * 2); g.stroke(); }
     };
-    if (visible) text(g, 'LOWER MFD', 107, 14, 13, '#c9ccd0', 'center');
-    [['SYS', 'CDU', 'INFO'], ['CHKL', 'COMM', 'ND']].forEach((r, ri) => r.forEach((k, i) => key(k, 51 + i * 54, 39 + ri * 37, 46, 24, [k])));
-    if (visible) box(g, 51 + 54 * ['SYS', 'CDU', 'INFO'].indexOf(c.show) - 19, 30, 38, 18, null, ['SYS', 'CDU', 'INFO'].indexOf(c.show) >= 0 ? '#fff' : 'transparent');
-    const nx = side ? 109 : 30, ex = side ? 53 : 162;
-    [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['.', '0', '+/-']].forEach((r, ri) => r.forEach((k, i) => key(k, nx + i * 36, 136 + ri * 34, 32, 32, [k], { round: 1, size: 15 })));
-    key('ENTER', ex, 187, 40, 70, ['E', 'N', 'T', 'E', 'R'], { gap: 12, size: 12 });
+    if (visible) text(g, 'LOWER MFD', 107, L.headerY, 13, '#c9ccd0', 'center');
+    [['SYS', 'CDU', 'INFO'], ['CHKL', 'COMM', 'ND']].forEach((r, ri) => r.forEach((k, i) => key(k, L.modeStartX + i * L.modeStepX, L.modeStartY + ri * L.modeStepY, L.modeW, L.modeH, [k])));
+    if (visible) box(g, L.modeStartX + L.modeStepX * ['SYS', 'CDU', 'INFO'].indexOf(c.show) - 19, 30, 38, 18, null, ['SYS', 'CDU', 'INFO'].indexOf(c.show) >= 0 ? '#fff' : 'transparent');
+    // ENTER is always on the left-hand side on both overlays
+    [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['.', '0', '+/-']].forEach((r, ri) => r.forEach((k, i) => key(k, L.numStartX + i * L.numStepX, L.numStartY + ri * L.numStepY, L.numSize, L.numSize, [k], { round: 1, size: 15 })));
+    key('ENTER', L.enterX, L.enterY, L.enterW, L.enterH, ['E', 'N', 'T', 'E', 'R'], { gap: 12, size: 12 });
     ['ABCDE', 'FGHIJ', 'KLMNO', 'PQRST', 'UVWXY', ['Z', 'SP', 'DEL', '/', 'CLR']].forEach((r, ri) => {
-      Array.from(r).forEach((k, i) => key(k, 34 + i * 34.3, 292 + ri * 33.6, 29, 23, [k], { ring: 'ENSW'.indexOf(k) >= 0 }));
+      Array.from(r).forEach((k, i) => key(k, L.alphaStartX + i * L.alphaStepX, L.alphaStartY + ri * L.alphaStepY, L.alphaW, L.alphaH, [k], { ring: 'ENSW'.indexOf(k) >= 0 }));
     });
-    if (visible) box(g, 143, 489, 28, 4, execPending ? '#ffd84a' : '#0c0d0e');
-    key('PREV', 32, 523, 48, 28, ['PREV', 'PAGE']);
-    key('NEXT', 87, 523, 48, 28, ['NEXT', 'PAGE']);
-    key('EXEC', 157, 523, 70, 40, ['EXEC'], { size: 15 });
+    if (visible) box(g, L.execBarX, L.execBarY, 28, 4, execPending ? '#ffd84a' : '#000000', '#ffffff', 1);
+    key('PREV', L.prevX, L.pageY, L.pageW, L.pageH, ['PREV', 'PAGE']);
+    key('NEXT', L.nextX, L.pageY, L.pageW, L.pageH, ['NEXT', 'PAGE']);
+    key('EXEC', L.execX, L.execY, L.execW, L.execH, ['EXEC'], { size: 15 });
   }
 
   /* ================= surfaces: 3D-locked, clickable quads ================= */
@@ -616,7 +842,6 @@
     const x = W * d.at[0] - w / 2, y = Math.max(10, H - h - 20);
     return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(p => [p[0] / W, p[1] / H]);
   }
-  // projective transform s -> d
   function homography(s, d) {
     const A = [];
     for (let i = 0; i < 4; i++) {
@@ -641,8 +866,8 @@
 
   const surfaces = Object.keys(DEFS).map(id => {
     const d = DEFS[id], el = document.createElement('div'), cv = document.createElement('canvas');
-    el.style.cssText = 'position:fixed;left:0;top:0;transform-origin:0 0;z-index:999980;display:none;cursor:pointer;touch-action:none;width:' + d.w + 'px;height:' + d.h + 'px';
-    cv.width = d.w * 2; cv.height = d.h * 2; cv.style.cssText = 'width:100%;height:100%;display:block';
+    el.style.cssText = 'position:fixed;left:0;top:0;transform-origin:0 0;z-index:999980;display:none;cursor:pointer;touch-action:none;background:transparent;width:' + d.w + 'px;height:' + d.h + 'px';
+    cv.width = d.w * 2; cv.height = d.h * 2; cv.style.cssText = 'width:100%;height:100%;display:block;background:transparent';
     el.appendChild(cv);
     const c = cfg.surf[id] || {};
     const s = { id, d, el, g: cv.getContext('2d'), c: c.c || defaultCorners(d), a: c.a || null, eye: c.eye || null, cur: null, hits: [], dots: [], behind: false };
@@ -660,7 +885,6 @@
       flash[h.id] = Date.now() + 140;
       h.fn(); share(); save(); drawAll();
       setTimeout(drawAll, 160);
-      // hold CLR to wipe the scratchpad
       if (/mfk\dCLR/.test(h.id)) { const cd = cdu[+h.id[3]]; const t = setTimeout(() => { cd.scratch = ''; drawAll(); }, 700); window.addEventListener('pointerup', () => clearTimeout(t), { once: true }); }
     });
     document.body.appendChild(el);
@@ -695,14 +919,26 @@
   const drawAll = () => surfaces.forEach(s => { try { draw(s); } catch (e) { console.error('[787 CDU]', e); } });
 
   const scene = () => { try { return geofs.api.viewer.scene; } catch (e) { return null; } };
-  const modelMatrix = () => { try { const m = inst().object3d.model; return (m._model && m._model.modelMatrix) || m.modelMatrix; } catch (e) { return null; } };
 
-  // remember the corners as points on the aircraft
+  const partMatrix = p => { const m = p && p['3dmodel']; return (m && ((m._model && m._model.modelMatrix) || m.modelMatrix)) || null; };
+  const rootMatrix = () => { try { const m = inst().object3d.model; return (m._model && m._model.modelMatrix) || m.modelMatrix; } catch (e) { return null; } };
+  function cockpitRef() {
+    const parts = (inst() && inst().parts) || {};
+    for (const name of Object.keys(parts)) {
+      const p = parts[name];
+      if (name.indexOf('g787') === 0 || !p || !p.renderer || !/pfd|primary/i.test(name + ' ' + p.renderer.name)) continue;
+      if (partMatrix(parts[p.parent])) return p.parent;
+    }
+    return 'root';
+  }
+  const refMatrix = ref => (!ref || ref === 'root' ? rootMatrix() : partMatrix(inst() && inst().parts[ref]));
+
   function anchor(s) {
-    const sc = scene(), mm = modelMatrix();
+    const sc = scene(), ref = cockpitRef(), mm = sc && refMatrix(ref);
     s.a = s.eye = null;
-    if (!sc || !mm || typeof Cesium === 'undefined') return false;
-    const C = Cesium.Cartesian3, inv = Cesium.Matrix4.inverseTransformation(mm, new Cesium.Matrix4());
+    if (!mm || typeof Cesium === 'undefined') return false;
+    const C = Cesium.Cartesian3, inv = Cesium.Matrix4.inverse(mm, new Cesium.Matrix4());
+    const toLocal = w => { const l = Cesium.Matrix4.multiplyByPoint(inv, w, new C()); return [l.x, l.y, l.z]; };
     const off = sc.canvas.getBoundingClientRect(), pts = px(s).map(p => new Cesium.Cartesian2(p[0] - off.left, p[1] - off.top));
     const depth = [];
     const world = pts.map(p => {
@@ -713,31 +949,160 @@
       return w;
     });
     const avg = depth.length ? depth.reduce((a, b) => a + b, 0) / depth.length : 0.9;
-    s.a = world.map((w, i) => {
+    const local = world.map((w, i) => {
       if (!w) { const r = sc.camera.getPickRay(pts[i]); w = C.add(r.origin, C.multiplyByScalar(r.direction, avg, new C()), new C()); }
-      const l = Cesium.Matrix4.multiplyByPoint(inv, w, new C());
-      return [l.x, l.y, l.z];
+      return toLocal(w);
     });
-    const eye = Cesium.Matrix4.multiplyByPoint(inv, sc.camera.positionWC, new C());
-    s.eye = [eye.x, eye.y, eye.z];
+    const eye = toLocal(sc.camera.positionWC);
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const u = sub(local[2], local[0]), v = sub(local[3], local[1]);
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const mid = [0, 1, 2].map(k => (local[0][k] + local[1][k] + local[2][k] + local[3][k]) / 4);
+    s.a = local.map(p => {
+      const d = sub(p, eye), den = dot(d, n), t = Math.abs(den) > 1e-9 ? dot(sub(mid, eye), n) / den : 1;
+      return [0, 1, 2].map(k => eye[k] + d[k] * t);
+    });
+    s.a[0][3] = ref;
+    s.eye = eye;
     return true;
   }
-  // per frame: project the anchored points using rotation only, so airspeed cannot shake them loose
-  function track() {
-    const sc = scene(), mm = modelMatrix();
-    if (aligning || !sc || !mm) return;
-    const cam = sc.camera, off = sc.canvas.getBoundingClientRect(), C = window.Cesium && Cesium.Cartesian3;
+
+  const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
+  function quadGltf(c) {
+    const N = 8, pos = [], uv = [], idx = [];
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+      const x = i / N, y = j / N;
+      for (let k = 0; k < 3; k++) pos.push((c[0][k] * (1 - x) + c[1][k] * x) * (1 - y) + (c[3][k] * (1 - x) + c[2][k] * x) * y);
+      uv.push(x, y);
+    }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const a = j * (N + 1) + i, d = a + N + 1;
+      idx.push(a, d, a + 1, a + 1, d, d + 1);
+    }
+    const arrays = [new Float32Array(pos), new Float32Array(uv), new Uint16Array(idx)];
+    const axis = k => arrays[0].filter((_, i) => i % 3 === k);
+    return {
+      asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2, material: 0 }] }],
+      materials: [{ doubleSided: true, alphaMode: 'BLEND' }],
+      buffers: arrays.map(a => ({ byteLength: a.byteLength, uri: 'data:application/octet-stream;base64,' + b64(a.buffer) })),
+      bufferViews: arrays.map((a, i) => ({ buffer: i, byteLength: a.byteLength })),
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: pos.length / 3, type: 'VEC3', min: [0, 1, 2].map(k => Math.min(...axis(k))), max: [0, 1, 2].map(k => Math.max(...axis(k))) },
+        { bufferView: 1, componentType: 5126, count: uv.length / 2, type: 'VEC2' },
+        { bufferView: 2, componentType: 5123, count: idx.length, type: 'SCALAR' }
+      ]
+    };
+  }
+  function snapshot(s) {
+    if (!s.copy) { s.copy = document.createElement('canvas'); s.copy.width = s.d.w; s.copy.height = s.d.h; }
+    const g = s.copy.getContext('2d', { willReadFrequently: true });
+    g.clearRect(0, 0, s.d.w, s.d.h); g.drawImage(s.el.firstChild, 0, 0, s.d.w, s.d.h);
+    const data = g.getImageData(0, 0, s.d.w, s.d.h).data, words = new Uint32Array(data.buffer);
+    let h = 0;
+    for (let i = 0; i < words.length; i++) h = (Math.imul(h, 31) + words[i]) | 0;
+    if (h === s.hash) return null;
+    s.hash = h;
+    return new Cesium.TextureUniform({ typedArray: new Uint8Array(data.buffer), width: s.d.w, height: s.d.h });
+  }
+  const bgValue = s => {
+    const c = s.bg || [16, 26, 28];
+    return new Cesium.Cartesian4(c[0] / 255, c[1] / 255, c[2] / 255, 0);
+  };
+  const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  probe.canvas.width = probe.canvas.height = 1;
+  function sampleColour(s, view) {
+    const r = view.getBoundingClientRect(), p = px(s), got = [];
+    const cx = (p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4, cy = (p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4;
+    for (let e = 0; e < 4; e++) for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const a = p[e], b = p[(e + 1) % 4];
+      const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t, d = Math.hypot(x - cx, y - cy) || 1;
+      const vx = (x + (x - cx) / d * 7 - r.left) * view.width / r.width, vy = (y + (y - cy) / d * 7 - r.top) * view.height / r.height;
+      if (vx < 0 || vy < 0 || vx >= view.width || vy >= view.height) continue;
+      probe.drawImage(view, vx, vy, 1, 1, 0, 0, 1, 1);
+      got.push(probe.getImageData(0, 0, 1, 1).data);
+    }
+    if (got.length < 5) return;
+    s.bg = [0, 1, 2].map(k => got.map(c => c[k]).sort((a, b) => a - b)[got.length >> 1]);
+  }
+  function dropModel(s) {
+    if (s.model) try { scene().primitives.remove(s.model); } catch (e) {}
+    s.model = s.built = s.shader = null;
+  }
+  function buildModel(s) {
+    dropModel(s);
+    const a = s.a;
+    s.built = a; s.hash = null;
+    const c = a.map(p => [0, 1, 2].map(k => p[k] + ((s.eye ? s.eye[k] : p[k]) - p[k]) * 0.015));
+    s.shader = new Cesium.CustomShader({
+      lightingModel: Cesium.LightingModel.UNLIT,
+      isTranslucent: true,
+      translucencyMode: Cesium.CustomShaderTranslucencyMode && Cesium.CustomShaderTranslucencyMode.TRANSLUCENT,
+      uniforms: {
+        u_tex: { type: Cesium.UniformType.SAMPLER_2D, value: snapshot(s) },
+        u_bg: { type: Cesium.UniformType.VEC4, value: bgValue(s) }
+      },
+      fragmentShaderText:
+        'void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {\n' +
+        '  vec4 t = texture(u_tex, fsInput.attributes.texCoord_0);\n' +
+        '  material.diffuse = czm_srgbToLinear(t.rgb);\n' +
+        '  material.alpha = t.a;\n' +
+        '}'
+    });
+    const opts = { gltf: quadGltf(c), basePath: 'https://g787.invalid/' + s.id + '/' + Date.now() + '/', upAxis: Cesium.Axis.Z, forwardAxis: Cesium.Axis.X, customShader: s.shader, show: false };
+    const failed = e => console.error('[787 CDU] 3D panel failed, using screen overlay', e);
+    try {
+      const made = Cesium.Model.fromGltfAsync ? Cesium.Model.fromGltfAsync(opts) : Promise.resolve(Cesium.Model.fromGltf(opts));
+      made.then(m => { if (s.built === a) s.model = scene().primitives.add(m); else m.destroy(); }).catch(failed);
+    } catch (e) { failed(e); }
+  }
+
+  let texAt = 0;
+  function syncModels() {
+    const upload = Date.now() - texAt > 200;
+    if (upload) texAt = Date.now();
     surfaces.forEach(s => {
-      if (!s.a || !s.eye || !C) return;
+      try {
+        if (!s.a || s.a.length !== 4) dropModel(s);
+        else if (s.built !== s.a && is787() && refMatrix(s.a[0][3])) buildModel(s);
+        const m = s.model, mm = m && !m.isDestroyed() && s.a && refMatrix(s.a[0][3]);
+        if (m && !m.isDestroyed()) m.show = !!(mm && !aligning && cfg.shown && is787() && inCockpit());
+        if (mm) {
+          Cesium.Matrix4.clone(mm, m.modelMatrix);
+          s.shader.setUniform('u_bg', bgValue(s));
+          const tex = upload && snapshot(s);
+          if (tex) s.shader.setUniform('u_tex', tex);
+        }
+        s.el.firstChild.style.opacity = mm && m.ready && !aligning ? 0 : 1;
+      } catch (e) { if (!s.err) { s.err = 1; console.error('[787 CDU]', e); } }
+    });
+  }
+
+  let preHooked = false, colourAt = 0;
+  function track() {
+    const sc = scene(), C = window.Cesium && Cesium.Cartesian3;
+    if (!sc || !C) return;
+    if (!preHooked) { sc.preRender.addEventListener(syncModels); preHooked = true; }
+    const T3 = Cesium.SceneTransforms, project = T3 && (T3.worldToWindowCoordinates || T3.wgs84ToWindowCoordinates);
+    if (aligning || !project) return;
+    const canvas = sc.canvas, off = canvas.getBoundingClientRect();
+    const sx = off.width / Math.max(1, canvas.clientWidth || off.width);
+    const sy = off.height / Math.max(1, canvas.clientHeight || off.height);
+    const recolour = Date.now() - colourAt > 500;
+    if (recolour) colourAt = Date.now();
+    surfaces.forEach(s => {
+      const mm = s.a && s.a.length === 4 && refMatrix(s.a[0][3]);
+      if (!mm) return;
       const out = [];
       for (const a of s.a) {
-        const r = Cesium.Matrix4.multiplyByPointAsVector(mm, new C(a[0] - s.eye[0], a[1] - s.eye[1], a[2] - s.eye[2]), new C());
-        const q = Cesium.Matrix4.multiplyByVector(cam.frustum.projectionMatrix, new Cesium.Cartesian4(C.dot(r, cam.rightWC), C.dot(r, cam.upWC), -C.dot(r, cam.directionWC), 1), new Cesium.Cartesian4());
-        if (!(q.w > 0)) break;
-        out.push([(off.left + (q.x / q.w + 1) / 2 * off.width) / window.innerWidth, (off.top + (1 - q.y / q.w) / 2 * off.height) / window.innerHeight]);
+        const world = Cesium.Matrix4.multiplyByPoint(mm, new C(a[0], a[1], a[2]), new C());
+        const win = project.call(T3, sc, world, new Cesium.Cartesian2());
+        if (!win || !isFinite(win.x) || !isFinite(win.y)) break;
+        out.push([(off.left + win.x * sx) / window.innerWidth, (off.top + win.y * sy) / window.innerHeight]);
       }
-      s.behind = out.length < 4;
+      s.behind = out.length !== 4;
       if (!s.behind) s.cur = out;
+      if (recolour && !s.behind && s.id !== 'mfd' && inCockpit()) sampleColour(s, canvas);
       place(s);
     });
   }
@@ -751,7 +1116,7 @@
   });
   window.addEventListener('pointerup', () => { drag = null; });
 
-  /* ================= setup bar (not part of the aircraft UI) ================= */
+  /* ================= setup bar ================= */
   const bar = document.createElement('div');
   bar.style.cssText = 'position:fixed;left:8px;bottom:44px;z-index:999995;display:flex;gap:4px;font:12px Arial';
   document.body.appendChild(bar);

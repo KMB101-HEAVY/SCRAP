@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GeoFS 787 Glass Cockpit (ND + EICAS screens, altimeter, customization panel)
 // @namespace    geofs-787-native-screens
-// @version      5.3.0
+// @version      5.5.0
 // @description  787 centre screens as real glass-panel parts: every screen shows a Boeing-style ND (left) and EICAS (right). The model's PFD is replaced by a 787-style PFD (or just the altimeter is patched). Full customization panel: glow, dim, halo, fonts, line weight, ND range/options, fuel unit, exclusion zones, screen fit/placement.
 // @match        https://www.geo-fs.com/geofs.php*
 // @match        https://geo-fs.com/geofs.php*
@@ -69,12 +69,12 @@
     pfdW: 1.38, pfdH: 1.0, pfdDX: 0, pfdDZ: 0, pfdRange: 0, pfdRoute: true, pfdWpt: true, fdShow: true,
     pitchSign: 'auto', rollSign: 'auto', pLearn: 0, rLearn: 0,
     ndPage: 'map', transAlt: 18000,
-    flightNo: '', squawk: '', selcal: '', registration: '', departure: '', etaZulu: '', v1: '', vr: '', v2: ''
+    flightNo: '', squawk: '', selcal: '', registration: '', departure: '', etaZulu: '', v1: '', vr: '', v2: '', vref: ''
   };
   const PERSIST = ['range', 'auto', 'ndMode', 'showArpt', 'showSta', 'showWpt', 'lineMul', 'tw', 'fuelUnit', 'inset', 'aspect',
                    'glow', 'glowI', 'glowColor', 'halo', 'dim', 'dimNight', 'legends', 'sens', 'cut', 'thick', 'zr', 'zd', 'pfdMode', 'pfdAspect',
                    'pfdW', 'pfdH', 'pfdDX', 'pfdDZ', 'pfdRange', 'pfdRoute', 'pfdWpt', 'fdShow', 'pitchSign', 'rollSign', 'pLearn', 'rLearn',
-                   'ndPage', 'transAlt', 'flightNo', 'squawk', 'selcal', 'registration', 'departure', 'etaZulu', 'v1', 'vr', 'v2'];
+                   'ndPage', 'transAlt', 'flightNo', 'squawk', 'selcal', 'registration', 'departure', 'etaZulu', 'v1', 'vr', 'v2', 'vref'];
   try {
     const sv = JSON.parse(localStorage.getItem(CFG.lookKey) || '{}') || {};
     PERSIST.forEach(k => { if (k in sv && typeof sv[k] === typeof S[k]) S[k] = sv[k]; });
@@ -1159,7 +1159,7 @@
    * geofs.autopilot (the panel writes them there). Works without the panel too.
    * ================================================================== */
   const PFD_VMO = 330, REF_W = 1047, REF_H = 785;
-  const P_W = '#f4f7fa', P_MAG = '#ff6cf0', P_GRN = '#2dff5e', P_CYN = '#33e6ff', P_AMB = '#ffc21a';
+  const P_W = '#f4f7fa', P_MAG = '#ff6cf0', P_GRN = '#2dff5e', P_CYN = '#33e6ff', P_AMB = '#ffc21a', P_POLE = '#ffaa00';
   const P_TAPE = 'rgba(52,62,80,.62)';
   const fin = (...a) => { for (const x of a) { const n = parseFloat(x); if (isFinite(n)) return n; } return NaN; };
   const pad3 = h => String(((Math.round(h) % 360) + 360) % 360).padStart(3, '0');
@@ -1227,6 +1227,51 @@
     return NS.leg;
   }
 
+  const mcpBus = () => { try { const e = elById('geofs-mcp-container'); return e && e.dataset.bus ? JSON.parse(e.dataset.bus) : null; } catch (x) { return null; } };
+  const mcpFma = () => { const b = mcpBus(); return (b && b.fma) || null; };
+
+  /* VREF from the FMC: published value first, then the FMC screen text, then the settings box */
+  const FMC = { vref: NaN, t: 0 };
+  function vref() {
+    const c = window.g787cdu || {}, b = window.GFSBus || {}, ok = x => (x > 90 && x < 220 ? x : NaN);
+    for (const o of [b, b.perf, c, c.perf, c.approach, c.state]) { const x = o && ok(Number(o.vref || o.vRef || o.VREF)); if (x) return x; }
+    if (performance.now() - FMC.t > 500) {
+      FMC.t = performance.now();
+      document.querySelectorAll('#geofs-fmc-container, .fmc-ov, #g787cdu, .g787cdu').forEach(el => {
+        const m = /V\s?REF[^0-9]{0,12}(?:\d{2}\s*[\/°]\s*)?(\d{3})/i.exec(el.textContent || '');
+        if (m && ok(Number(m[1]))) FMC.vref = Number(m[1]);
+      });
+    }
+    return FMC.vref || ok(Number(S.vref)) || NaN;
+  }
+
+  /* approach runway: the tuned ILS runway, otherwise the runway at the end of the FMC route */
+  function approachRunway() {
+    const b = mcpBus(), w = NS.wps || [], dest = w[w.length - 1], ils = b && b.ils;
+    const ref = ils ? { lat: ils.th[0], lon: ils.th[1] } : dest;
+    if (!ref) return null;
+    let best = null;
+    (NS.rw || []).forEach(r => [[r.a, r.b, false], [r.b, r.a, true]].forEach(([th, far, flip]) => {
+      const d = distNm(ref.lat, ref.lon, th[0], th[1]), hdg = (brg(th[0], th[1], far[0], far[1]) + 360) % 360;
+      if (d > (ils ? 0.6 : 3)) return;
+      const into = ils ? ils.crs : w.length > 1 ? brg(w[w.length - 2].lat, w[w.length - 2].lon, dest.lat, dest.lon) : brg(NS.lat, NS.lon, th[0], th[1]);
+      const score = d + Math.abs(angDiff(hdg, into)) / 30;
+      if (!best || score < best.score) best = { score, th, hdg, name: r.id, flip };
+    }));
+    if (!best) return null;
+    const m = /(?:^|\D)(\d{1,2})\s?([LRC])?(?![\dA-Z])/i.exec(best.name || '');
+    let num2 = Math.round(best.hdg / 10) % 36 || 36, side = m && m[2] ? m[2].toUpperCase() : '';
+    if (m && best.flip) side = side === 'L' ? 'R' : side === 'R' ? 'L' : side;
+    return { id: String(num2).padStart(2, '0') + side, hdg: best.hdg, dist: distNm(NS.lat, NS.lon, best.th[0], best.th[1]) };
+  }
+  function drawApproachInfo(g, d, G) {
+    const r = approachRunway(); if (!r) return;
+    const F = mcpFma(), ils = F && [F.lat, F.armLat, F.vert, F.armVert].some(x => x === 'LOC' || x === 'G/S' || x === 'ROLLOUT');
+    T(g, 'RWY ' + r.id + ' ' + pad3(r.hdg), 552, 58, 14, P_W, 'left', 600);
+    T(g, 'RWY ' + r.id + ' ' + r.dist.toFixed(1), 552, 73, 14, P_W, 'left', 600);
+    T(g, ils ? 'ILS' : 'FMC', 552, 88, 14, P_W, 'left', 600);
+  }
+
   // flight director + FMA: one function so the annunciation always matches the command bars
   function guidance(d) {
     const G = { at: '', roll: '', pitch: '', rollArm: '', pitchArm: '', bank: null, pitchErr: null };
@@ -1290,6 +1335,19 @@
     if (!G.at) G.at = d.thr ? 'THR' : d.spdHold ? 'SPD' : '';
     if (!d.fdOn && !d.on) { G.roll = G.pitch = G.rollArm = G.pitchArm = ''; }
     if (!d.fdOn) { G.bank = null; G.pitchErr = null; }
+    const F = mcpFma();
+    if (F) {                                      // the 787 MCP is the source of truth for mode names
+      const toga = G.pitch === 'TO/GA' && F.vert !== 'FLARE';
+      if (!(toga && G.at)) G.at = F.at;
+      if (d.fdOn || d.on) {
+        if (!(toga && G.roll === 'TO/GA')) G.roll = F.lat;
+        if (!toga) G.pitch = F.vert;
+        G.rollArm = F.armLat || (toga ? G.rollArm : '');
+        G.pitchArm = F.armVert || (toga ? G.pitchArm : '');
+      }
+      if (G.bank !== null && typeof F.hdg === 'number') G.bank = clamp(angDiff(F.hdg, d.hdg) * 1.2, -d.bankLim, d.bankLim);
+      if (G.pitchErr !== null && typeof F.vs === 'number') G.pitchErr = toVs(F.vs);
+    }
     return G;
   }
 
@@ -1359,21 +1417,28 @@
       if (arm) T(g, arm, x + 49, 37, 14, P_W, 'center');
     });
     seg(g, 645.5, 6, 645.5, 40, P_W, 1.5); seg(g, 748.5, 6, 748.5, 40, P_W, 1.5);
-    const status = d.on ? 'A/P' : d.fdOn ? 'FLT DIR' : '';
-    if (status) T(g, status, ADI.cx, 82, 24, P_GRN, 'center', 600);
+    const F = mcpFma(), status = F ? F.ap : d.on ? 'A/P' : d.fdOn ? 'FLT DIR' : '';   // includes LAND 3, LAND 2, NO AUTOLAND
+    if (status) T(g, status, ADI.cx + (status.length > 8 ? 28 : 0), 82, status.length > 8 ? 20 : 24, /^(NO |LAND 2)/.test(status) ? P_AMB : P_GRN, 'center', 600);
   }
 
   function drawSpeedTape(g, d) {
     const x = 472, w = 70, y0 = 60, y1 = 440, mid = ADI.cy, ppk = 3.1, xr = x + w;
     const Y = v => mid - (v - Math.max(30, d.kias)) * ppk;
     box(g, x, y0, w, y1 - y0, P_TAPE);
-    clipRect(g, x, y0, w + 22, y1 - y0);
+    clipRect(g, x, y0, w + 38, y1 - y0);
     for (let v = 30; v <= 500; v += 10) {
       const y = Y(v); if (y < y0 - 10 || y > y1 + 10) continue;
       seg(g, xr - 11, y, xr, y, P_W, 1.6);
       if (v % 20 === 0) T(g, v, xr - 17, y + 7, 20, P_W, 'right');
     }
-    for (let v = PFD_VMO, k = 0; v < PFD_VMO + 80; v += 5, k++) box(g, xr - 6, Y(v + 5), 6, 5 * ppk, k % 2 ? '#000' : '#ff3b30');
+    for (let v = PFD_VMO, k = 0; v < PFD_VMO + 80; v += 5, k++) box(g, xr - 6, Y(v + 5), 6, 5 * ppk, k % 2 ? '#000' : P_POLE);
+    const ref = vref();
+    if (!d.ground) {                              // low speed pole: estimate from VREF and flap position
+      const fl = window.controls && controls.flaps, frac = fl && fl.maxPosition ? clamp(fl.position / fl.maxPosition, 0, 1) : clamp(num(V().flapsPosition), 0, 1);
+      const stall = (ref || 140) / 1.3 * (1.35 - 0.35 * frac);
+      for (let v = stall - 5, k = 0; v > stall - 90; v -= 5, k++) box(g, xr - 6, Y(v + 5), 6, 5 * ppk, k % 2 ? '#000' : P_POLE);
+    }
+    if (ref) { const y = Y(ref); seg(g, xr - 14, y, xr + 6, y, P_GRN, 3); T(g, 'REF', xr + 8, y + 5, 15, P_GRN, 'left', 600); }
     if (d.agl < 1500) [['V1', S.v1], ['VR', S.vr], ['V2', S.v2]].forEach(([n, s]) => {
       if (!Number(s)) return; const y = Y(Number(s)); seg(g, xr - 6, y, xr + 5, y, P_GRN, 2); T(g, n, xr + 7, y + 5, 14, P_GRN);
     });
@@ -1400,7 +1465,9 @@
     if (th) { T(g, String(a % 1000).padStart(3, '0'), xr, y, small, col, 'right', 600); T(g, sign + th, xr - small * 1.3, y, big, col, 'right', 600); }
     else T(g, sign + a, xr, y, small, col, 'right', 600);
   }
-  function drawAltTape(g, d) {
+  function drawAltTape(g, d0) {
+    const b = mcpBus(), qfeRef = b && b.qfe && !b.std ? b.qfeRef : 0;
+    const d = qfeRef ? Object.assign({}, d0, { alt: d0.alt - qfeRef }) : d0;
     const x = 863, w = 67, y0 = 60, y1 = 440, mid = ADI.cy, ppf = 0.465;
     const Y = a => mid - (a - d.alt) * ppf;
     box(g, x, y0, w, y1 - y0, P_TAPE);
@@ -1418,8 +1485,12 @@
       }
     }
     if (isFinite(d.selAlt)) {
-      const y = clamp(Y(d.selAlt), y0, y1);
+      const y = clamp(Y(d.selAlt - qfeRef), y0, y1);
       poly(g, [[x + 1, y - 26], [x + 30, y - 26], [x + 30, y + 26], [x + 1, y + 26], [x + 1, y + 11], [x + 12, y], [x + 1, y - 11]], null, P_MAG, 2);
+    }
+    if (b && isFinite(b.mins)) {                  // selected minimums: green line with outline triangle
+      const y = Y(b.minsBaro ? b.mins : d.alt - d.agl + b.mins);
+      if (y > y0 && y < y1) { seg(g, x, y, x + 40, y, P_GRN, 2.5); poly(g, [[x + 40, y], [x + 56, y - 9], [x + 56, y + 9]], null, P_GRN, 2.5); }
     }
     g.restore();
     box(g, 864, 23, 66, 25, '#000');
@@ -1434,7 +1505,9 @@
     clipRect(g, 932, mid - 26, 25, 52);
     for (let i = -2; i <= 2; i++) T(g, String((((base + i * 20) % 100) + 100) % 100).padStart(2, '0'), 955, mid + 7 - (i - frac) * 20, 20, P_W, 'right', 600);
     g.restore();
-    T(g, 'STD', 896, 468, 22, P_GRN, 'center', 600);
+    const std = !b || b.std, mode = std ? 'QNE' : b.qfe ? 'QFE' : 'QNH';
+    T(g, mode, 896, 462, 14, P_GRN, 'center', 600);
+    T(g, !b || b.std ? 'STD' : Math.round(b.baro - qfeRef / 27.3) + ' HPA', 896, 484, 21, P_GRN, 'center', 600);
     if (d.agl < 2500) { T(g, 'RADIO', 800, 436, 14, P_GRN, 'center', 600); T(g, Math.round(d.agl), 800, 456, 22, P_GRN, 'center', 600); }
   }
 
@@ -1615,6 +1688,7 @@
     drawFD(g, d, G);
     drawAircraftSymbol(g);
     drawFMA(g, d, G);
+    drawApproachInfo(g, d, G);
     drawNavRose(g, d);
     drawAux(g);
     seg(g, 345, 0, 345, REF_H, '#8d949c', 3); seg(g, 345, 500.5, REF_W, 500.5, '#8d949c', 2);
@@ -2091,7 +2165,7 @@
         '<div class="g7n">Flight information (grey panel)</div>' +
         [['g7flno', 'Flight no.', 10], ['g7squawk', 'Squawk', 4], ['g7selcal', 'SELCAL', 6], ['g7reg', 'Registration', 13], ['g7dep', 'Departure', 12], ['g7eta', 'ETA Zulu', 8]]
           .map(([id, l, n]) => '<div class="g7r">' + l + ' <input type="text" id="' + id + '" maxlength="' + n + '" style="width:130px"></div>').join('') +
-        '<div class="g7r">V-speeds <span>V1 <input type="text" id="g7v1" maxlength="3" style="width:35px"> VR <input type="text" id="g7vr" maxlength="3" style="width:35px"> V2 <input type="text" id="g7v2" maxlength="3" style="width:35px"></span></div>' +
+        '<div class="g7r">V-speeds <span>V1 <input type="text" id="g7v1" maxlength="3" style="width:35px"> VR <input type="text" id="g7vr" maxlength="3" style="width:35px"> V2 <input type="text" id="g7v2" maxlength="3" style="width:35px"> VREF <input type="text" id="g7vref" maxlength="3" style="width:35px" title="used only if the FMC publishes no VREF"></span></div>' +
       '</details>' +
 
       '<details><summary>Look</summary>' +
@@ -2168,7 +2242,7 @@
     bind('#g7psg', 'pitchSign', 'change', String); bind('#g7rsg', 'rollSign', 'change', String);
     const digits = v => v.replace(/\D/g, ''), upper = v => v.trim().toUpperCase();
     [['#g7flno', 'flightNo', upper], ['#g7squawk', 'squawk', digits], ['#g7selcal', 'selcal', upper], ['#g7reg', 'registration', upper],
-     ['#g7dep', 'departure', upper], ['#g7eta', 'etaZulu', upper], ['#g7v1', 'v1', digits], ['#g7vr', 'vr', digits], ['#g7v2', 'v2', digits]]
+     ['#g7dep', 'departure', upper], ['#g7eta', 'etaZulu', upper], ['#g7v1', 'v1', digits], ['#g7vr', 'vr', digits], ['#g7v2', 'v2', digits], ['#g7vref', 'vref', digits]]
       .forEach(([id, k, f]) => bind(id, k, 'change', f));
 
     // handlers

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GeoFS 787 Lower MFD CDUs + MFKs
 // @namespace    geofs-787-lower-cdu
-// @version      1.3.0
-// @description  Two 787 CDUs on the lower centre display, each driven by its own multifunction keypad, locked to the cockpit in 3D.
+// @version      2.1.0
+// @description  Two 787 CDUs on the lower centre display, each driven by its own 3D multifunction keypad, locked to the cockpit in 3D.
 // @match        https://www.geo-fs.com/*
 // @match        https://geo-fs.com/*
 // @match        https://*.geo-fs.com/*
@@ -13,6 +13,9 @@
 /*
  * SETUP (once per aircraft): cockpit view, click "787 CDU" (bottom left) > Align.
  * Drag the 4 dots of each surface onto the lower display and the two keypads, then click "Lock".
+ * Panel colour (keypads AND the 787 MCP panels, if installed) is the cockpit grey-blue and follows the sun.
+ * "Match colour" then a click on bare cockpit changes it.
+ * Cursor control: click either side / drag / wheel to move the CDU cursor, click the centre (SEL) to select.
  * Ctrl+Alt+F shows / hides the whole thing. There is deliberately NO physical-keyboard input.
  * Page flow follows the Aerofly FS 787 preflight and QualityWings 787 tutorials.
  * V-speeds, VREF and thrust limits are approximations. GeoFS has no SID / STAR database.
@@ -739,7 +742,7 @@
     text(g, pad(d.getUTCDate()) + ' ' + 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ')[d.getUTCMonth()] + ' ' + String(d.getUTCFullYear()).slice(2), 412, 17, 17, '#fff', 'right');
     box(g, 42, 23, 331, 265, '#1b252d', '#aeb3bc', 1);
     if (c.show !== 'CDU') {
-      c.def = null;
+      c.def = null; c.lsks = [];
       text(g, c.show, 208, 60, 18, '#fff', 'center');
       text(g, 'NOT MODELLED. PRESS CDU ON THE MFK.', 208, 150, 14, '#fff', 'center');
       g.restore(); return;
@@ -766,6 +769,11 @@
     }
     if (def.dash) { g.setLineDash([7, 4]); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(50, 252); g.lineTo(366, 252); g.stroke(); g.setLineDash([]); }
     hits.push(...hitsL);
+    c.lsks = hitsL;
+    const where = c.page + ':' + c.sub;
+    if (c.where !== where) { c.where = where; c.cursor = null; }
+    const cur = hitsL[c.cursor];
+    if (cur) { g.strokeStyle = '#ff5cf0'; g.lineWidth = 2; g.strokeRect(cur.x - ox + (cur.x === ox ? 46 : 0), cur.y + 2, 160, 35); }
     const footLine = c.page === 'CHKL' ? 'LSK:TOGGLE  ENTER:NEXT ITEM  EXEC:RESET' : (c.msg || c.scratch);
     box(g, 57, 292, 295, 26, '#1b252d', '#d7d9d8', 1.5);
     text(g, footLine, 64, 311, c.page === 'CHKL' ? 12 : 17, c.page === 'CHKL' ? '#9be7ff' : '#fff');
@@ -787,54 +795,8 @@
     g.restore();
   }
 
-  // Fine-tune key coordinates here if the 3D cockpit model's key positions differ slightly
-  const MFK_LAYOUT = {
-    headerY: 14,
-    modeStartX: 51, modeStartY: 39, modeStepX: 54, modeStepY: 37, modeW: 46, modeH: 24,
-    enterX: 34, enterY: 187, enterW: 40, enterH: 70,
-    numStartX: 88, numStartY: 136, numStepX: 36, numStepY: 34, numSize: 32,
-    alphaStartX: 34, alphaStartY: 292, alphaStepX: 34.3, alphaStepY: 33.6, alphaW: 29, alphaH: 23,
-    prevX: 32, nextX: 87, pageY: 523, pageW: 48, pageH: 28,
-    execX: 157, execY: 523, execW: 70, execH: 40, execBarX: 143, execBarY: 489
-  };
-
-  function drawMFK(g, side, hits, aligning) {
-    const c = cdu[side], id = 'mfk' + side, visible = cfg.drawKeys || aligning, L = MFK_LAYOUT;
-    // Main overlay background stays transparent; every individual key has its own solid black box + crisp border
-    const key = (k, cx, cy, w, h, lines, o) => {
-      o = o || {};
-      const x = cx - w / 2, y = cy - h / 2, down = flash[id + k] > Date.now();
-      hits.push({ x, y, w, h, id: id + k, fn: () => press(side, k) });
-      if (!visible) { if (down) box(g, x, y, w, h, 'rgba(255,255,255,.35)'); return; }
-      g.fillStyle = down ? '#d9dde2' : '#000000';
-      g.beginPath();
-      if (o.round) g.arc(cx, cy, w / 2, 0, Math.PI * 2); else g.rect(x, y, w, h);
-      g.fill();
-      g.strokeStyle = down ? '#000000' : '#ffffff';
-      g.lineWidth = 2;
-      if (o.round) { g.beginPath(); g.arc(cx, cy, w / 2, 0, Math.PI * 2); g.stroke(); }
-      else g.strokeRect(x, y, w, h);
-      const ink = down ? '#000000' : '#ffffff';
-      lines.forEach((l, i) => text(g, l, cx, cy + 5 + (i - (lines.length - 1) / 2) * (o.gap || 12), o.size || 13, ink, 'center'));
-      if (o.ring) { g.strokeStyle = ink; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, 9, 0, Math.PI * 2); g.stroke(); }
-    };
-    if (visible) text(g, 'LOWER MFD', 107, L.headerY, 13, '#c9ccd0', 'center');
-    [['SYS', 'CDU', 'INFO'], ['CHKL', 'COMM', 'ND']].forEach((r, ri) => r.forEach((k, i) => key(k, L.modeStartX + i * L.modeStepX, L.modeStartY + ri * L.modeStepY, L.modeW, L.modeH, [k])));
-    if (visible) box(g, L.modeStartX + L.modeStepX * ['SYS', 'CDU', 'INFO'].indexOf(c.show) - 19, 30, 38, 18, null, ['SYS', 'CDU', 'INFO'].indexOf(c.show) >= 0 ? '#fff' : 'transparent');
-    // ENTER is always on the left-hand side on both overlays
-    [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['.', '0', '+/-']].forEach((r, ri) => r.forEach((k, i) => key(k, L.numStartX + i * L.numStepX, L.numStartY + ri * L.numStepY, L.numSize, L.numSize, [k], { round: 1, size: 15 })));
-    key('ENTER', L.enterX, L.enterY, L.enterW, L.enterH, ['E', 'N', 'T', 'E', 'R'], { gap: 12, size: 12 });
-    ['ABCDE', 'FGHIJ', 'KLMNO', 'PQRST', 'UVWXY', ['Z', 'SP', 'DEL', '/', 'CLR']].forEach((r, ri) => {
-      Array.from(r).forEach((k, i) => key(k, L.alphaStartX + i * L.alphaStepX, L.alphaStartY + ri * L.alphaStepY, L.alphaW, L.alphaH, [k], { ring: 'ENSW'.indexOf(k) >= 0 }));
-    });
-    if (visible) box(g, L.execBarX, L.execBarY, 28, 4, execPending ? '#ffd84a' : '#000000', '#ffffff', 1);
-    key('PREV', L.prevX, L.pageY, L.pageW, L.pageH, ['PREV', 'PAGE']);
-    key('NEXT', L.nextX, L.pageY, L.pageW, L.pageH, ['NEXT', 'PAGE']);
-    key('EXEC', L.execX, L.execY, L.execW, L.execH, ['EXEC'], { size: 15 });
-  }
-
   /* ================= surfaces: 3D-locked, clickable quads ================= */
-  const DEFS = { mfd: { w: 840, h: 548, at: [0.5, 0.42] }, mfkL: { w: 215, h: 548, at: [0.2, 0.11] }, mfkR: { w: 215, h: 548, at: [0.8, 0.11] } };
+  const DEFS = { mfd: { w: 840, h: 548, at: [0.5, 0.42] }, mfkL: { w: 215, h: 700, at: [0.2, 0.1] }, mfkR: { w: 215, h: 700, at: [0.8, 0.1] } };
   let aligning = false, drag = null;
 
   function defaultCorners(d) {
@@ -885,7 +847,6 @@
       flash[h.id] = Date.now() + 140;
       h.fn(); share(); save(); drawAll();
       setTimeout(drawAll, 160);
-      if (/mfk\dCLR/.test(h.id)) { const cd = cdu[+h.id[3]]; const t = setTimeout(() => { cd.scratch = ''; drawAll(); }, 700); window.addEventListener('pointerup', () => clearTimeout(t), { once: true }); }
     });
     document.body.appendChild(el);
     for (let i = 0; i < 4; i++) {
@@ -907,6 +868,7 @@
     const p = px(s), H = homography(src(s.d), p);
     if (H) s.el.style.transform = 'matrix3d(' + [H[0], H[3], 0, H[6], H[1], H[4], 0, H[7], 0, 0, 1, 0, H[2], H[5], 0, 1].join(',') + ')';
     s.el.style.opacity = aligning ? 0.65 : 1;
+    if (s.id !== 'mfd') s.el.style.pointerEvents = aligning ? 'auto' : 'none';   // keys are hit-tested in 3D
     s.dots.forEach((x, i) => { x.style.left = p[i][0] + 'px'; x.style.top = p[i][1] + 'px'; });
   }
   function draw(s) {
@@ -914,7 +876,6 @@
     g.setTransform(2, 0, 0, 2, 0, 0); g.clearRect(0, 0, s.d.w, s.d.h);
     s.hits = [];
     if (s.id === 'mfd') { drawCDU(g, 0, 0, s.hits); drawCDU(g, 1, 420, s.hits); if (cdu.some(c => c.show !== 'ND')) box(g, 418, 0, 4, 548, '#101214'); }
-    else drawMFK(g, s.id === 'mfkL' ? 0 : 1, s.hits, aligning);
   }
   const drawAll = () => surfaces.forEach(s => { try { draw(s); } catch (e) { console.error('[787 CDU]', e); } });
 
@@ -1005,26 +966,7 @@
     s.hash = h;
     return new Cesium.TextureUniform({ typedArray: new Uint8Array(data.buffer), width: s.d.w, height: s.d.h });
   }
-  const bgValue = s => {
-    const c = s.bg || [16, 26, 28];
-    return new Cesium.Cartesian4(c[0] / 255, c[1] / 255, c[2] / 255, 0);
-  };
-  const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  probe.canvas.width = probe.canvas.height = 1;
-  function sampleColour(s, view) {
-    const r = view.getBoundingClientRect(), p = px(s), got = [];
-    const cx = (p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4, cy = (p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4;
-    for (let e = 0; e < 4; e++) for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) {
-      const a = p[e], b = p[(e + 1) % 4];
-      const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t, d = Math.hypot(x - cx, y - cy) || 1;
-      const vx = (x + (x - cx) / d * 7 - r.left) * view.width / r.width, vy = (y + (y - cy) / d * 7 - r.top) * view.height / r.height;
-      if (vx < 0 || vy < 0 || vx >= view.width || vy >= view.height) continue;
-      probe.drawImage(view, vx, vy, 1, 1, 0, 0, 1, 1);
-      got.push(probe.getImageData(0, 0, 1, 1).data);
-    }
-    if (got.length < 5) return;
-    s.bg = [0, 1, 2].map(k => got.map(c => c[k]).sort((a, b) => a - b)[got.length >> 1]);
-  }
+  const bgValue = () => new Cesium.Cartesian4(16 / 255, 26 / 255, 28 / 255, 0);
   function dropModel(s) {
     if (s.model) try { scene().primitives.remove(s.model); } catch (e) {}
     s.model = s.built = s.shader = null;
@@ -1061,7 +1003,7 @@
   function syncModels() {
     const upload = Date.now() - texAt > 200;
     if (upload) texAt = Date.now();
-    surfaces.forEach(s => {
+    surfaces.filter(s => s.id === 'mfd').forEach(s => {
       try {
         if (!s.a || s.a.length !== 4) dropModel(s);
         else if (s.built !== s.a && is787() && refMatrix(s.a[0][3])) buildModel(s);
@@ -1078,7 +1020,7 @@
     });
   }
 
-  let preHooked = false, colourAt = 0;
+  let preHooked = false;
   function track() {
     const sc = scene(), C = window.Cesium && Cesium.Cartesian3;
     if (!sc || !C) return;
@@ -1088,8 +1030,6 @@
     const canvas = sc.canvas, off = canvas.getBoundingClientRect();
     const sx = off.width / Math.max(1, canvas.clientWidth || off.width);
     const sy = off.height / Math.max(1, canvas.clientHeight || off.height);
-    const recolour = Date.now() - colourAt > 500;
-    if (recolour) colourAt = Date.now();
     surfaces.forEach(s => {
       const mm = s.a && s.a.length === 4 && refMatrix(s.a[0][3]);
       if (!mm) return;
@@ -1102,7 +1042,6 @@
       }
       s.behind = out.length !== 4;
       if (!s.behind) s.cur = out;
-      if (recolour && !s.behind && s.id !== 'mfd' && inCockpit()) sampleColour(s, canvas);
       place(s);
     });
   }
@@ -1115,6 +1054,276 @@
     s.cur = s.c; place(s);
   });
   window.addEventListener('pointerup', () => { drag = null; });
+
+  /* ================= MFK keypads: real 3D models (same renderer and lighting rules as the 787 MCP) ================= */
+  const MW = 215, MH = 700;      // keypad size in panel units
+
+  // every part of the keypad: k = key code, x/y = centre, w/h = size, r = radius for round keys
+  const KEYS = [];
+  const mk = (k, x, y, w, h, o) => KEYS.push(Object.assign({ k, x, y, w, h, t: [k], s: 15 }, o));
+  [['SYS', 'CDU', 'INFO'], ['CHKL', 'COMM', 'ND']].forEach((row, j) => row.forEach((k, i) => mk(k, 55 + i * 52, 49 + j * 40, 42, 28, { s: 12, box: k === 'CDU' })));
+  [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], ['.', '0', '+/-']].forEach((row, j) => row.forEach((k, i) => mk(k, 36 + i * 37, 148 + j * 39, 32, 32, { r: 16, s: k === '.' ? 30 : 16 })));
+  mk('ENTER', 176, 207, 38, 78, { t: ['E', 'N', 'T', 'E', 'R'], s: 12 });   // right-hand side on BOTH keypads
+  ['ABCDE', 'FGHIJ', 'KLMNO', 'PQRST', 'UVWXY', ['Z', 'SP', 'DEL', '/', 'CLR']].forEach((row, j) => Array.from(row).forEach((k, i) =>
+    mk(k, 27 + i * 40.25, 323 + j * 40, 32, 30, { s: k.length > 1 ? 12 : 17, ring: 'NSEW'.indexOf(k) >= 0 })));
+  mk('PREV', 34, 585, 44, 32, { t: ['PREV', 'PAGE'], s: 11 });
+  mk('NEXT', 84, 585, 44, 32, { t: ['NEXT', 'PAGE'], s: 11 });
+  mk('EXEC', 167, 587, 66, 40, { s: 16 });
+  const KNOB = { k: 'CUR', x: 107, y: 648, r: 25 };
+
+  /* ---- cursor control: turn to step through the CDU line keys, push SEL to select ---- */
+  let knobAngle = 0;
+  function turnCursor(side, n) {
+    const c = cdu[side], len = (c.lsks || []).length;
+    knobAngle += n * 0.3;
+    if (!len || c.show !== 'CDU') return;
+    c.cursor = c.cursor === null || c.cursor === undefined ? (n > 0 ? 0 : len - 1) : (c.cursor + n + len) % len;
+  }
+  function selectCursor(side) {
+    const c = cdu[side], t = c.show === 'CDU' && (c.lsks || [])[c.cursor];
+    if (t) t.fn();
+  }
+
+  /* ---- sunlight ---- */
+  let day = 1, sunAt = 0, night = false;
+  function sunlight() {
+    if (Date.now() - sunAt < 1000) return day;
+    sunAt = Date.now();
+    try {
+      const v = geofs.api.viewer, T = Cesium.Transforms, C3 = Cesium.Cartesian3, jd = v.clock.currentTime;
+      const m = T.computeIcrfToFixedMatrix(jd) || T.computeTemeToPseudoFixedMatrix(jd);
+      const sun = Cesium.Matrix3.multiplyByVector(m, Cesium.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(jd), new C3());
+      const t = Math.max(0, Math.min(1, (C3.dot(C3.normalize(sun, sun), C3.normalize(v.camera.positionWC, new C3())) + 0.1) / 0.35));
+      day = t * t * (3 - 2 * t);
+    } catch (e) {}
+    return day;
+  }
+
+  /* ---- WebGL ---- */
+  const ov = document.createElement('canvas');
+  ov.style.cssText = 'position:fixed;pointer-events:none;z-index:999979;display:none';
+  document.body.appendChild(ov);
+  const gl = ov.getContext('webgl2', { premultipliedAlpha: false, antialias: true });
+  if (!gl) console.error('[787 CDU] WebGL2 is needed for the 3D keypads');
+  let prog, U, AT, pads = [];
+  const dark = [0.055, 0.058, 0.066], body = [0.13, 0.135, 0.148], metal = [0.56, 0.58, 0.62], grey = [0.62, 0.63, 0.6], black = [0.022, 0.022, 0.026], white = [0.93, 0.93, 0.89];
+  const circle = (r, n = 28, cx = 0, cy = 0, knurl = 0) => Array.from({ length: n }, (_, i) => { const q = i % 2 ? r * (1 - knurl) : r; return [cx + q * Math.cos(i / n * 6.2832), cy + q * Math.sin(i / n * 6.2832)]; });
+  const rect = (w, h, cx = 0, cy = 0, k = 0) => {
+    const a = w / 2, b = h / 2;
+    return (k ? [[-a + k, -b], [a - k, -b], [a, -b + k], [a, b - k], [a - k, b], [-a + k, b], [-a, b - k], [-a, -b + k]] : [[-a, -b], [a, -b], [a, b], [-a, b]]).map(([x, y]) => [x + cx, y + cy]);
+  };
+  // extrude an outline from z0 to z1; flag 0 = plain, 1 = legend on top, 2 = lamp (unlit)
+  function prism(m, pts, z0, z1, col, scale = 1, flag = 0) {
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    const top = pts.map(([x, y]) => [cx + (x - cx) * scale, cy + (y - cy) * scale]);
+    const v = (p, z, n, t) => m.push(p[0], p[1], z, ...n, ...col, t);
+    pts.forEach((a, i) => {
+      const j = (i + 1) % pts.length, b = pts[j], nx = b[1] - a[1], ny = a[0] - b[0], L = Math.hypot(nx, ny) || 1, n = [nx / L, ny / L, 0.25], side = flag > 1.5 ? flag : 0;
+      v(a, z0, n, side); v(b, z0, n, side); v(top[j], z1, n, side); v(a, z0, n, side); v(top[j], z1, n, side); v(top[i], z1, n, side);
+      v([cx, cy], z1, [0, 0, 1], flag); v(top[i], z1, [0, 0, 1], flag); v(top[j], z1, [0, 0, 1], flag);
+    });
+    return m;
+  }
+  function mesh(data) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW); return { b, n: data.length / 10 }; }
+  const cache = {};
+  const part = (key, build) => cache[key] || (cache[key] = mesh(build([])));
+  const keyMesh = c => c.r
+    ? part('round' + c.r, m => { prism(m, circle(c.r), 0, 8, dark, 0.95); return prism(m, circle(c.r - 1.5), 8, 13, black, 0.86, 1); })
+    : part('key' + c.w + 'x' + c.h, m => { prism(m, rect(c.w, c.h, 0, 0, 5), 0, 8, dark, 0.97); return prism(m, rect(c.w - 2, c.h - 2, 0, 0, 5), 8, 13, black, 0.88, 1); });
+  const knobMesh = () => part('cursor', m => {
+    prism(m, circle(KNOB.r, 48, 0, 0, 0.11), 4, 19, grey, 0.95); prism(m, circle(KNOB.r * 0.9, 40), 19, 23, grey.map(v => v * 1.1), 0.9);
+    prism(m, circle(KNOB.r * 0.54, 32), 23, 24.5, black, 0.94, 1);        // black SEL cap
+    return prism(m, rect(3, 8, 0, -KNOB.r * 0.72), 23, 24.5, white);
+  });
+  const lampMesh = on => part('lamp' + on, m => prism(m, rect(26, 6), 0, 4, on ? [1, 0.82, 0.25] : [0.13, 0.1, 0.05], 0.85, 2));
+
+  function plateMesh() {
+    const m = [];
+    const screw = (x, y) => { prism(m, circle(7, 14, x, y), 0, 4, metal, 0.8); prism(m, rect(9, 1.8, x, y), 4, 4.6, black); };
+    prism(m, rect(MW, MH, MW / 2, MH / 2, 9), -14, 0, [-1, 0, 0], 0.99, 1);
+    [[13, 16], [MW - 13, 16], [13, MH - 14], [MW - 13, MH - 14], [163, 273], [40, 631], [177, 631]].forEach(p => screw(...p));
+    KEYS.forEach(c => prism(m, c.r ? circle(c.r + 2.5, 28, c.x, c.y) : rect(c.w + 5, c.h + 5, c.x, c.y, 6), 0, 2, dark, 0.95));   // shadow gap round each key
+    prism(m, circle(KNOB.r * 1.2, 40, KNOB.x, KNOB.y), 0, 4, dark, 0.92);
+    prism(m, rect(32, 11, 167, 553, 3), 0, 2, black, 0.95);                                                                      // EXEC lamp housing
+    return mesh(m);
+  }
+
+  const model = (x, y, z, rz = 0) => { const a = Math.cos(rz), b = Math.sin(rz); return new Float32Array([a, b, 0, 0, -b, a, 0, 0, 0, 0, 1, 0, x, y, z, 1]); };
+  function drawMesh(o, mat) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+    [[3, 0], [3, 12], [3, 24], [1, 36]].forEach(([n, at], i) => { gl.enableVertexAttribArray(AT[i]); gl.vertexAttribPointer(AT[i], n, gl.FLOAT, false, 40, at); });
+    gl.uniformMatrix4fv(U.M, false, mat); gl.drawArrays(gl.TRIANGLES, 0, o.n);
+  }
+
+  /* legends: one texture per keypad, projected onto the plate and key tops */
+  function paintLegends(pad) {
+    if (pad.night === night) { gl.bindTexture(gl.TEXTURE_2D, pad.tex); return; }
+    pad.night = night;
+    const cv = document.createElement('canvas'); cv.width = MW * 4; cv.height = MH * 4;
+    const g = cv.getContext('2d'), ink = night ? '#ffe3b0' : '#f1efe2';
+    g.scale(4, 4); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = g.strokeStyle = ink; g.shadowColor = night ? '#ffb45a' : ink; g.shadowBlur = night ? 9 : 1;
+    const txt = (t, x, y, s) => { g.font = 'bold ' + s + 'px "Futura Condensed","Roboto Condensed","Arial Narrow",Arial,sans-serif'; g.fillText(t, x, y); };
+    txt('LOWER MFD', MW / 2, 17, 14); txt('CURSOR CONTROL', KNOB.x, 687, 13); txt('SEL', KNOB.x, KNOB.y + 1, 13);
+    KEYS.forEach(c => {
+      const gap = c.s * 1.08;
+      c.t.forEach((l, i) => txt(l, c.x, c.y + 0.5 + (i - (c.t.length - 1) / 2) * gap, c.s));
+      g.lineWidth = 1.4;
+      if (c.ring) { g.beginPath(); g.arc(c.x, c.y, 11, 0, 6.2832); g.stroke(); }          // ring round the letter only
+      if (c.box) { g.beginPath(); g.rect(c.x - 15, c.y - 9, 30, 18); g.stroke(); }        // ring round the CDU text only
+    });
+    gl.bindTexture(gl.TEXTURE_2D, pad.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+    // the canvas is not a power of two, which WebGL2 mipmaps handle
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const af = gl.getExtension('EXT_texture_filter_anisotropic'); if (af) gl.texParameterf(gl.TEXTURE_2D, af.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  }
+
+  if (gl) {
+    const shader = (t, s) => { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(h)); return h; };
+    prog = gl.createProgram();
+    gl.attachShader(prog, shader(gl.VERTEX_SHADER, `attribute vec3 p,n,c; attribute float t; uniform mat4 V,M; uniform mediump vec2 dim; varying vec3 N,col; varying vec2 uv; varying float tx;
+      void main(){ vec4 q=M*vec4(p,1.); gl_Position=V*q; uv=q.xy/dim; N=mat3(M)*n; col=c; tx=t; }`));
+    gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `precision mediump float; varying vec3 N,col; varying vec2 uv; varying float tx; uniform sampler2D s; uniform vec3 base; uniform float amb; uniform mediump vec2 dim;
+      void main(){ float l=max(dot(normalize(N),normalize(vec3(-.35,-.6,.72))),0.);
+        float grain=fract(sin(dot(floor(uv*dim/1.6),vec2(12.9898,78.233)))*43758.5453)-.5;
+        vec3 o = col.r<0. ? base*(-col.r)*(.8+.28*l)*(1.+grain*.02) : col*(.45+.75*l)*amb;
+        if(tx>1.5) o=col; else if(tx>.5){ vec4 d=texture2D(s,uv); o=mix(o,d.rgb,d.a); }
+        gl_FragColor=vec4(o,1.); }`));
+    gl.linkProgram(prog); gl.useProgram(prog);
+    const u = n => gl.getUniformLocation(prog, n);
+    U = { V: u('V'), M: u('M'), base: u('base'), amb: u('amb'), dim: u('dim') };
+    AT = ['p', 'n', 'c', 't'].map(n => gl.getAttribLocation(prog, n));
+    const plate = plateMesh();
+    pads = surfaces.filter(s => s.id !== 'mfd').map((s, side) => ({ s, side, plate, tex: gl.createTexture(), night: null, V: null }));
+  }
+
+  const canvasRect = () => { const sc = scene(); return sc && sc.canvas ? sc.canvas.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }; };
+
+  /* panel units -> clip space: from the cockpit anchor when locked, otherwise from the 4 screen corners */
+  function viewMatrix(s, off) {
+    if (!aligning && s.a && s.a.length === 4) {
+      const sc = scene(), mm = sc && refMatrix(s.a[0][3]), M4 = window.Cesium && Cesium.Matrix4;
+      if (!mm || !M4) return null;
+      const q = s.a, sub = (a, b) => [0, 1, 2].map(i => a[i] - b[i]);
+      const X = [0, 1, 2].map(i => (q[1][i] - q[0][i] + q[2][i] - q[3][i]) / 2 / MW);
+      const Y = [0, 1, 2].map(i => (q[3][i] - q[0][i] + q[2][i] - q[1][i]) / 2 / MH);
+      let N = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
+      const toEye = sub(s.eye || q[0], q[0]), k = Math.hypot(...X) / Math.hypot(...N) * (N[0] * toEye[0] + N[1] * toEye[1] + N[2] * toEye[2] < 0 ? -1 : 1);
+      N = N.map(v => v * k);
+      const A = [...X, 0, ...Y, 0, ...N, 0, q[0][0], q[0][1], q[0][2], 1];
+      const proj = M4.computePerspectiveFieldOfView(sc.camera.frustum.fovy, off.width / off.height, 0.01, 100, new M4());
+      const mv = M4.multiply(sc.camera.viewMatrix, mm, new M4());
+      return new Float32Array(M4.toArray(M4.multiply(proj, M4.multiply(mv, M4.fromArray(A), new M4()), new M4())));
+    }
+    const h = homography([[0, 0], [MW, 0], [MW, MH], [0, MH]], s.cur.map(p => [p[0] * window.innerWidth - off.left, p[1] * window.innerHeight - off.top]));
+    if (!h) return null;
+    const a = 2 / off.width, b = 2 / off.height;
+    return new Float32Array([h[0] * a - h[6], h[6] - h[3] * b, 0, h[6], h[1] * a - h[7], h[7] - h[4] * b, 0, h[7], 0, -0.0004, -0.001, 0, h[2] * a - 1, 1 - h[5] * b, 0, 1]);
+  }
+
+  /* one colour for every panel: the 787 cockpit grey-blue, or whatever was picked with "Match colour" */
+  const COCKPIT = { c: [24 / 255, 38 / 255, 50 / 255], sun: 1 };
+  let picking = false, pickAt = null;
+  const panelColour = () => cfg.panel || COCKPIT;
+  function colourMcp() {          // the MCP script shares its panels, so they get the identical colour
+    const mcp = window.g787mcp, col = panelColour();
+    if (mcp && mcp.panels) Object.values(mcp.panels).forEach(p => { p.base = col.c; p.sun = col.sun; });
+  }
+  function readPick() {           // must run straight after GeoFS renders
+    const at = pickAt; pickAt = null;
+    try {
+      const sc = scene(), off = canvasRect(), k = sc.canvas.width / off.width, c = document.createElement('canvas'); c.width = c.height = 5;
+      const x2 = c.getContext('2d', { willReadFrequently: true });
+      x2.drawImage(sc.canvas, (at[0] - off.left) * k - 2, (at[1] - off.top) * k - 2, 5, 5, 0, 0, 5, 5);
+      const d = x2.getImageData(0, 0, 5, 5).data, got = [];
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) got.push([d[i], d[i + 1], d[i + 2]]);
+      got.sort((a, b) => a[0] + a[1] + a[2] - b[0] - b[1] - b[2]);
+      const med = got[got.length >> 1];
+      if (!med) return buildBar('Could not read that spot');
+      cfg.panel = { c: med.map(v => v / 255), sun: sunlight() }; save(); colourMcp();
+      buildBar('Panel colour set to RGB ' + med.join(', '));
+    } catch (e) { console.warn('[787 CDU] colour pick', e); buildBar('Could not read that spot'); }
+  }
+  window.addEventListener('pointerdown', e => {
+    if (!picking || (e.target && e.target.closest && e.target.closest('button'))) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    picking = false; pickAt = [e.clientX, e.clientY];
+  }, true);
+
+  const padShown = p => cfg.shown && is787() && (aligning || (inCockpit() && !p.s.behind));
+  function render() {
+    colourMcp();
+    if (!gl) return;
+    const any = pads.some(padShown) && (cfg.drawKeys || aligning);
+    ov.style.display = any ? 'block' : 'none';
+    if (!any) { if (!cfg.drawKeys) pads.forEach(p => { p.V = padShown(p) ? viewMatrix(p.s, canvasRect()) : null; }); return; }
+    const off = canvasRect(), dpr = Math.min(2, window.devicePixelRatio || 1), w = Math.round(off.width * dpr), h = Math.round(off.height * dpr);
+    if (ov.width !== w || ov.height !== h) { ov.width = w; ov.height = h; }
+    Object.assign(ov.style, { left: off.left + 'px', top: off.top + 'px', width: off.width + 'px', height: off.height + 'px', opacity: aligning ? 0.8 : 1 });
+    gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+    const sun = sunlight(), lit = v => 0.14 + 0.86 * v;
+    night = sun < 0.35;
+    pads.forEach(p => {
+      p.V = padShown(p) ? viewMatrix(p.s, off) : null;
+      if (!p.V) return;
+      const s = p.s, id = 'mfk' + p.side;
+      const col = panelColour(), base = col.c.map(v => Math.min(1, v * lit(sun) / lit(col.sun)));
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      paintLegends(p);
+      gl.uniformMatrix4fv(U.V, false, p.V); gl.uniform3fv(U.base, base); gl.uniform1f(U.amb, lit(sun)); gl.uniform2f(U.dim, MW, MH);
+      drawMesh(p.plate, model(0, 0, 0));
+      KEYS.forEach(c => drawMesh(keyMesh(c), model(c.x, c.y, flash[id + c.k] > Date.now() ? -5 : 0)));
+      drawMesh(knobMesh(), model(KNOB.x, KNOB.y, flash[id + 'CUR'] > Date.now() ? -3 : 0, knobAngle));
+      drawMesh(lampMesh(!!execPending), model(167, 553, 2));
+    });
+  }
+
+  /* ---- input: only presses on a key are taken, so the camera still drags elsewhere ---- */
+  const project = (m, off, x, y, z) => { const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return w > 0 ? [off.left + ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) / 2 * off.width, off.top + (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) / 2 * off.height] : null; };
+  function hit(e) {
+    if (aligning || (e.target && e.target.closest && e.target.closest('button,input,select,textarea,a,label,[role=button],[style*="999"],.geofs-list,.geofs-ui-bottom'))) return null;
+    const off = canvasRect();
+    for (const p of pads) {
+      if (!p.V || !padShown(p)) continue;
+      for (const c of KEYS.concat(KNOB)) {
+        const hw = c.r || c.w / 2, hh = c.r || c.h / 2, z = c === KNOB ? 23 : 13;
+        const o = project(p.V, off, c.x, c.y, z), u = project(p.V, off, c.x + hw, c.y, z), v = project(p.V, off, c.x, c.y + hh, z);
+        if (!o || !u || !v) continue;
+        const ux = u[0] - o[0], uy = u[1] - o[1], vx = v[0] - o[0], vy = v[1] - o[1], det = ux * vy - uy * vx, dx = e.clientX - o[0], dy = e.clientY - o[1];
+        const a = (dx * vy - dy * vx) / det, b = (dy * ux - dx * uy) / det;
+        if (c.r ? Math.hypot(a, b) <= 1.12 : Math.abs(a) <= 1.08 && Math.abs(b) <= 1.1) return { p, c, a, b };
+      }
+    }
+    return null;
+  }
+  const after = () => { share(); save(); drawAll(); render(); setTimeout(() => { drawAll(); render(); }, 180); };
+  function act(side, k, fn) { flash['mfk' + side + k] = Date.now() + 140; try { fn(); } catch (e) { console.error('[787 CDU]', e); } after(); }
+  const swallow = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+  let grab = null, clrTimer = 0;
+  window.addEventListener('pointerdown', e => {
+    const h = hit(e); if (!h) return;
+    swallow(e);
+    const side = h.p.side;
+    if (h.c === KNOB) { grab = { side, x: e.clientX, dir: h.a < 0 ? -1 : 1, push: Math.hypot(h.a, h.b) < 0.55, moved: false }; return; }
+    act(side, h.c.k, () => press(side, h.c.k));
+    if (h.c.k === 'CLR') clrTimer = setTimeout(() => { cdu[side].scratch = ''; after(); }, 700);
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!grab) return;
+    swallow(e);
+    const n = Math.trunc((e.clientX - grab.x) / 14);
+    if (n) { grab.moved = true; grab.x += n * 14; turnCursor(grab.side, n); after(); }
+  }, true);
+  const release = e => {
+    clearTimeout(clrTimer);
+    const k = grab; grab = null;
+    if (!k || k.moved || e.type !== 'pointerup') return;
+    if (k.push) act(k.side, 'CUR', () => selectCursor(k.side)); else { turnCursor(k.side, k.dir); after(); }
+  };
+  window.addEventListener('pointerup', release, true); window.addEventListener('pointercancel', release, true);
+  ['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu'].forEach(n => window.addEventListener(n, e => { if (hit(e)) swallow(e); }, true));
+  window.addEventListener('wheel', e => { const h = hit(e); if (h && h.c === KNOB) { swallow(e); turnCursor(h.p.side, e.deltaY < 0 ? 1 : -1); after(); } }, { capture: true, passive: false });
 
   /* ================= setup bar ================= */
   const bar = document.createElement('div');
@@ -1146,7 +1355,9 @@
         save(); drawAll(); surfaces.forEach(place); buildBar(msg);
       });
       add('Reset positions', () => { surfaces.forEach(s => { s.c = s.cur = defaultCorners(s.d); s.a = s.eye = null; s.behind = false; }); cfg.surf = {}; save(); surfaces.forEach(place); });
-      add(cfg.drawKeys ? 'Keys: drawn' : 'Keys: invisible', () => { cfg.drawKeys = !cfg.drawKeys; save(); drawAll(); buildBar(); });
+      add(cfg.drawKeys ? 'Keypads: 3D' : 'Keypads: hidden', () => { cfg.drawKeys = !cfg.drawKeys; save(); drawAll(); buildBar(); });
+      add('Match colour', () => { picking = true; buildBar('Now click a bare part of the cockpit panel'); });
+      add('Default colour', () => { delete cfg.panel; picking = false; save(); colourMcp(); buildBar('Cockpit grey-blue restored'); });
       add('Clear flight', () => { Object.assign(F, fresh(), { userFix: F.userFix }); delete F.activating; backup = null; execPending = flexArmed = false; cdu.forEach(c => Object.assign(c, { page: 'IDENT', sub: 0, scratch: '', msg: '' })); share(); save(); drawAll(); });
     }
     if (note) { const n = document.createElement('span'); n.textContent = note; n.style.cssText = 'color:#fff;background:#000a;padding:5px;border-radius:4px'; bar.appendChild(n); }
@@ -1158,9 +1369,9 @@
   let hooked = false;
   setInterval(() => {
     const sc = scene();
-    if (sc && !hooked) { sc.postRender.addEventListener(() => { try { track(); } catch (e) {} }); hooked = true; }
+    if (sc && !hooked) { sc.postRender.addEventListener(() => { try { track(); render(); if (pickAt) readPick(); } catch (e) { console.error('[787 CDU]', e); } }); hooked = true; }
     bar.style.display = cfg.shown && is787() ? 'flex' : 'none';
-    drawAll(); surfaces.forEach(place);
+    drawAll(); surfaces.forEach(place); if (!hooked || !is787()) render();
   }, 500);
   buildBar(); drawAll();
   window.g787cdu = { F, cdu, press, surfaces, redraw: drawAll, force(v) { cfg.force = !!v; save(); } };

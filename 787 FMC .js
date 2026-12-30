@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GeoFS 787 Lower MFD CDUs + MFKs
 // @namespace    geofs-787-lower-cdu
-// @version      2.1.0
+// @version      2.2.0
 // @description  Two 787 CDUs on the lower centre display, each driven by its own 3D multifunction keypad, locked to the cockpit in 3D.
 // @match        https://www.geo-fs.com/*
 // @match        https://geo-fs.com/*
@@ -198,7 +198,7 @@
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ cfg, fms: F })); } catch (e) {} };
 
   // two CDUs: shared flight data, separate page / scratchpad / message
-  const cdu = [0, 1].map(() => ({ page: 'IDENT', sub: 0, scratch: '', msg: '', show: 'CDU', def: null, chkMode: 'NORM', chkIdx: 0 }));
+  const cdu = [0, 1].map(() => ({ page: 'IDENT', sub: 0, scratch: '', msg: '', show: 'CDU', syn: 'fuel', def: null, chkMode: 'NORM', chkIdx: 0 }));
 
   /* ================= checklist helpers ================= */
   const chkKey = (mode, listIdx, itemIdx) => mode + ':' + NORMAL_CHECKLISTS.concat(NON_NORMAL_CHECKLISTS).map(x => x.id)[listIdx] + ':' + itemIdx;
@@ -667,11 +667,27 @@
     }
     go(c, PAGES[k] ? k : 'NA')();
   }
+  // Forward screens have their own CDUs (never mirrored). A keypad drives the forward CDU on its
+  // side whenever its own lower half is showing something else and that forward screen shows CDU/CHKL.
+  const DB = window.G787DB || (window.G787DB = { pages: {} });
+  const FWD = ['eicas', 'systems'];
+  function target(side) {
+    if (typeof side !== 'number' || cdu[side].show === 'CDU') return side;
+    const id = FWD[side], p = DB.screenPage && DB.screenPage(id);
+    return cdu[id] && (p === 'cdu' || p === 'chkl' || p === 'comm') ? id : side;
+  }
   function press(side, k) {
-    const c = cdu[side];
-    if (['SYS', 'INFO', 'ND', 'CDU'].indexOf(k) >= 0) { c.show = k; return; }
+    let c = cdu[side];
+    if (k === 'SYS') {                                    // SYS again = next synoptic
+      const list = (DB.pages.sys && DB.pages.sys.list) || ['fuel'];
+      if (c.show === 'SYS') c.syn = list[(list.indexOf(c.syn) + 1) % list.length];
+      c.show = 'SYS'; c.cursor = null; return;
+    }
+    if (k === 'ND') { c.show = c.show === 'ND' ? 'ENG' : 'ND'; return; }   // ND again = EICAS
+    if (k === 'INFO' || k === 'CDU') { c.show = k; return; }
     if (k === 'CHKL') { c.show = 'CDU'; c.page = 'CHKL'; c.sub = 0; return; }
     if (k === 'COMM') { c.show = 'CDU'; c.page = 'CHKL'; c.chkMode = c.chkMode === 'NONNORM' ? 'NORM' : 'NONNORM'; c.chkIdx = 0; c.sub = 0; return; }
+    side = target(side); c = cdu[side];
     if (c.show !== 'CDU') return;
     if (c.page === 'CHKL') {
       if (k === 'EXEC') { resetChkList(c); return; }
@@ -734,8 +750,19 @@
   const LSY = [71, 111, 152, 192, 233, 274];
   function drawCDU(g, side, ox, hits) {
     const c = cdu[side], id = 'cdu' + side;
-    if (c.show === 'ND') { c.def = null; return; }
     g.save(); g.translate(ox, 0);
+    if (c.show === 'SYS' || c.show === 'ND' || c.show === 'ENG') {       // pages from the shared database
+      c.def = null; c.lsks = [];
+      const page = DB.pages[c.show === 'SYS' ? 'sys' : c.show === 'ND' ? 'nd' : 'eng'];
+      box(g, 0, 0, 420, 548, '#000');
+      if (!page) text(g, 'GLASS COCKPIT ADDON NOT LOADED', 210, 150, 15, '#fff', 'center');
+      else if (c.show === 'SYS') {
+        c.lsks = page.draw(g, 420, 548, c.syn, c.cursor).map(t => ({ x: t.x + ox, y: t.y, w: t.w, h: t.h, id: id + 'tab' + t.id, fn: () => { c.syn = t.id; } }));
+        hits.push(...c.lsks);
+        c.where = 'SYS';
+      } else page.draw(g, 420, 548);
+      g.restore(); return;
+    }
     box(g, 0, 0, 420, 548, '#777c8d');
     const d = new Date();
     text(g, utc().slice(0, 2) + ':' + utc().slice(2) + ' z', 8, 17, 17);
@@ -792,8 +819,34 @@
     button(g, id, hb, 'NEXT', 358, 390, 49, 32, ['NEXT', 'PAGE'], () => press(side, 'NEXT'));
     hb.forEach(h => { h.x += ox; });
     hits.push(...hb);
+    if (c.remote) {          // not clickable out there: the cursor knob also steps through the page buttons
+      c.lsks = hitsL.concat(hb);
+      const h = hb[c.cursor - hitsL.length];
+      if (h) { g.strokeStyle = '#ff5cf0'; g.lineWidth = 3; g.strokeRect(h.x - ox, h.y, h.w, h.h); }
+    }
     g.restore();
   }
+
+  /* ---- publish the CDU / checklist pages to the shared database ---- */
+  function remoteCdu(id) {
+    return cdu[id] || (cdu[id] = { page: 'IDENT', sub: 0, scratch: '', msg: '', show: 'CDU', def: null, chkMode: 'NORM', chkIdx: 0, remote: true });
+  }
+  DB.pages.cdu = {
+    select(id, mode) {
+      const c = remoteCdu(id);
+      if (mode === 'cdu') { if (c.page === 'CHKL') c.page = 'IDENT'; }
+      else { c.page = 'CHKL'; c.chkMode = mode === 'comm' ? 'NONNORM' : 'NORM'; c.chkIdx = 0; }
+      c.sub = 0; c.cursor = null;
+    },
+    draw(g, w, h, id, mode) {
+      if (!cdu[id]) this.select(id, mode || 'cdu');
+      const k = Math.min(w / 420, h / 548);
+      g.save(); g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+      g.translate((w - 420 * k) / 2, (h - 548 * k) / 2); g.scale(k, k);
+      drawCDU(g, id, 0, []);
+      g.restore();
+    }
+  };
 
   /* ================= surfaces: 3D-locked, clickable quads ================= */
   const DEFS = { mfd: { w: 840, h: 548, at: [0.5, 0.42] }, mfkL: { w: 215, h: 700, at: [0.2, 0.1] }, mfkR: { w: 215, h: 700, at: [0.8, 0.1] } };
@@ -875,7 +928,7 @@
     const g = s.g;
     g.setTransform(2, 0, 0, 2, 0, 0); g.clearRect(0, 0, s.d.w, s.d.h);
     s.hits = [];
-    if (s.id === 'mfd') { drawCDU(g, 0, 0, s.hits); drawCDU(g, 1, 420, s.hits); if (cdu.some(c => c.show !== 'ND')) box(g, 418, 0, 4, 548, '#101214'); }
+    if (s.id === 'mfd') { drawCDU(g, 0, 0, s.hits); drawCDU(g, 1, 420, s.hits); box(g, 418, 0, 4, 548, '#101214'); }
   }
   const drawAll = () => surfaces.forEach(s => { try { draw(s); } catch (e) { console.error('[787 CDU]', e); } });
 
@@ -1073,14 +1126,15 @@
 
   /* ---- cursor control: turn to step through the CDU line keys, push SEL to select ---- */
   let knobAngle = 0;
+  const cursorCdu = side => cdu[target(side)];
   function turnCursor(side, n) {
-    const c = cdu[side], len = (c.lsks || []).length;
+    const c = cursorCdu(side), len = (c.lsks || []).length;
     knobAngle += n * 0.3;
-    if (!len || c.show !== 'CDU') return;
+    if (!len || (c.show !== 'CDU' && c.show !== 'SYS')) return;
     c.cursor = c.cursor === null || c.cursor === undefined ? (n > 0 ? 0 : len - 1) : (c.cursor + n + len) % len;
   }
   function selectCursor(side) {
-    const c = cdu[side], t = c.show === 'CDU' && (c.lsks || [])[c.cursor];
+    const c = cursorCdu(side), t = (c.show === 'CDU' || c.show === 'SYS') && (c.lsks || [])[c.cursor];
     if (t) t.fn();
   }
 
